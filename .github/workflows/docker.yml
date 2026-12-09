@@ -1,6 +1,7 @@
 # Builds the paneshell Docker image and pushes it to the GitHub Container Registry.
 # Start it by hand from the Actions tab and choose which part of the version to increase.
 # The version is the highest vX.Y.Z git tag, bumped; with no tags yet it counts from v0.0.0.
+# "replace" keeps that version instead, and rebuilds it from the current commit.
 # The app is type-checked and tested before a version is reserved, so a broken commit
 # stops the release before any tag or image exists.
 name: Docker image
@@ -9,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: "Which part of the version to increase"
+        description: "Which part of the version to increase, or replace the current version"
         required: true
         type: choice
         default: patch
@@ -17,6 +18,7 @@ on:
           - patch
           - minor
           - major
+          - replace
 
 permissions:
   contents: write
@@ -65,6 +67,10 @@ jobs:
         run: |
           latest=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
           if [ -z "$latest" ]; then
+            if [ "$BUMP" = "replace" ]; then
+              echo "::error::There is no version to replace yet."
+              exit 1
+            fi
             latest="v0.0.0"
           fi
           IFS=. read -r major minor patch <<< "${latest#v}"
@@ -77,6 +83,8 @@ jobs:
               ;;
             patch)
               patch=$((patch + 1))
+              ;;
+            replace)
               ;;
             *)
               echo "::error::Unknown bump '$BUMP'."
@@ -143,6 +151,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Refuse a version that already exists
+        if: inputs.bump != 'replace'
         env:
           IMAGE: ${{ steps.image.outputs.name }}
           VERSION: ${{ steps.version.outputs.version }}
@@ -160,6 +169,7 @@ jobs:
 
       - name: Reserve the version with a git tag
         id: tag
+        if: inputs.bump != 'replace'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -195,18 +205,34 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # Only after the image is pushed, so a failed build leaves the replaced version as it was.
+      - name: Move the replaced version's git tag to this commit
+        if: inputs.bump == 'replace'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git tag --force "$VERSION" "$GITHUB_SHA"
+          git push --force origin "refs/tags/${VERSION}"
+
       # Only where PUBLISH_RELEASE is true, and only after the image is pushed. If this step
       # fails, the tag and image stay: create the release by hand from the tag.
       - name: Create the GitHub Release
         if: success() && vars.PUBLISH_RELEASE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          BUMP: ${{ inputs.bump }}
           IMAGE: ${{ steps.image.outputs.name }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           printf '\nImage: `%s:%s`\n' "$IMAGE" "$VERSION" >> "$RUNNER_TEMP/release-notes.md"
-          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "$VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
+          # A replaced version usually has its release already: that one gets the new notes.
+          if [ "$BUMP" = "replace" ] && gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null; then
+            gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+          else
+            gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "$VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi
 
       # Runs after a failed build and after a cancelled one alike. Without it the tag
       # would stay behind with no image, and the next run would skip that version.

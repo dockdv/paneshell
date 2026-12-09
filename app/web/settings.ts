@@ -14,12 +14,11 @@ interface SettingsSection {
 
 /**
  * The settings window: a list of sections on the left, the chosen one on
- * the right. Every section is built when the window opens, and they lie
- * on top of each other with only the chosen one shown. So the window
- * takes the height of the tallest, and keeps it while switching.
- * Choosing a section builds it afresh, so it shows what another section
- * changed. hostsChanged reloads the host list; terminalChanged applies the
- * user's terminal font and size to the open terminals.
+ * the right under a title row. The window has a fixed size, so a long
+ * section scrolls. Choosing a section builds it afresh, so it shows what
+ * another section changed. hostsChanged reloads the host list;
+ * terminalChanged applies the user's terminal font and size to the open
+ * terminals.
  */
 export function showSettings(me: Me, hostsChanged: () => Promise<void>, terminalChanged: () => void): void {
   const sections: SettingsSection[] = [
@@ -32,44 +31,37 @@ export function showSettings(me: Me, hostsChanged: () => Promise<void>, terminal
     sections.push({ label: "Users", build: () => usersSection(me) }, { label: "Server", build: () => serverSection() });
   }
 
-  const panels = sections.map(() => h("section", { class: "settings-panel", role: "tabpanel" }));
+  const title = h("h2");
+  const panel = h("section", { class: "settings-panel", role: "tabpanel" });
   const tabs = sections.map((section, index) =>
-    h(
-      "button",
-      {
-        type: "button",
-        role: "tab",
-        onclick: () => {
-          fill(index);
-          show(index);
-        },
-      },
-      section.label,
-    ),
+    h("button", { type: "button", role: "tab", onclick: () => show(index) }, section.label),
   );
-  const fill = (index: number): void => {
-    panels[index].replaceChildren(h("h2", {}, sections[index].label), sections[index].build());
-  };
-  // A hidden section keeps its space, but can't be seen, clicked or focused.
   const show = (chosen: number): void => {
     tabs.forEach((tab, index) => tab.setAttribute("aria-selected", String(index === chosen)));
-    panels.forEach((panel, index) => {
-      panel.classList.toggle("chosen", index === chosen);
-      panel.inert = index !== chosen;
-    });
+    title.textContent = sections[chosen].label;
+    panel.replaceChildren(sections[chosen].build());
+    panel.scrollTop = 0;
   };
 
   const dialog = h("dialog", { class: "settings" });
+  show(0);
   openModal(
     dialog,
     h(
       "div",
       { class: "settings-body" },
       h("nav", { class: "settings-nav", role: "tablist", "aria-label": "Settings" }, ...tabs),
-      h("div", { class: "settings-stack" }, ...panels),
-      h("button", { type: "button", class: "settings-close icon", title: "Close", onclick: () => dialog.close() }, "✕"),
+      h(
+        "div",
+        { class: "settings-main" },
+        h(
+          "header",
+          { class: "settings-head" },
+          title,
+          h("button", { type: "button", class: "icon", title: "Close", onclick: () => dialog.close() }, "✕"),
+        ),
+        panel,
+      ),
     ),
   );
-  sections.forEach((_, index) => fill(index));
-  show(0);
 }

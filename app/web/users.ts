@@ -1,5 +1,5 @@
 import { api } from "./api";
-import { field, h, messageOf, submitForm } from "./dom";
+import { field, h, messageOf, showDialog, submitForm } from "./dom";
 import type { Me, User } from "./types";
 
 /** The admin's settings section: the account list, with a form to add accounts. */
@@ -17,7 +17,7 @@ export function usersSection(me: Me): HTMLElement {
           "li",
           {},
           h("span", {}, user.isAdmin ? `${user.username} (admin)` : user.username),
-          h("button", { type: "button", onclick: () => void resetPassword(user) }, "Reset password"),
+          h("button", { type: "button", onclick: () => resetPassword(user) }, "Reset password"),
           user.id === me.user.id
             ? null
             : h("button", { type: "button", class: "danger", onclick: () => void removeUser(user, refresh) }, "Delete"),
@@ -56,15 +56,20 @@ export function usersSection(me: Me): HTMLElement {
   );
 }
 
-async function resetPassword(user: User): Promise<void> {
-  const password = prompt(`New password for ${user.username}`);
-  if (!password) return;
-  try {
-    await api("PUT", `/api/users/${user.id}/password`, { password });
-    alert(`Password changed. ${user.username} is signed out everywhere.`);
-  } catch (error) {
-    alert(messageOf(error));
-  }
+/** Asks for the new password twice, since the admin can't see what they type. */
+function resetPassword(user: User): void {
+  const password = h("input", { type: "password", autocomplete: "new-password", required: true });
+  const again = h("input", { type: "password", autocomplete: "new-password", required: true });
+  showDialog({
+    title: `Reset password for ${user.username}`,
+    submitLabel: "Reset password",
+    content: h("div", { class: "fields" }, field("New password", password), field("New password again", again)),
+    onSubmit: async () => {
+      if (password.value !== again.value) throw new Error("The passwords don't match");
+      await api("PUT", `/api/users/${user.id}/password`, { password: password.value });
+      alert(`Password changed. ${user.username} is signed out everywhere.`);
+    },
+  });
 }
 
 async function removeUser(user: User, refresh: () => Promise<void>): Promise<void> {

@@ -104,7 +104,7 @@ The image is pushed as `ghcr.io/<owner>/<IMAGE_NAME>`. Without the variable, the
 Releases are started by hand:
 
 1. On GitHub, open **Actions → Docker image → Run workflow**.
-2. Choose which part of the version to increase: patch, minor or major.
+2. Choose which part of the version to increase: patch, minor or major. Or choose **replace** to rebuild the latest version under the same number.
 
 The workflow then:
 
@@ -115,10 +115,15 @@ The workflow then:
 
 If the build fails or is cancelled, the version tag is removed again.
 
+**Replacing a version** pushes the new image over the old one, then moves the version's tag to the new commit.
+
+- If the build fails, the old image and tag stay as they were.
+- Anyone already running that version has to pull the image again.
+
 **Release notes, optional.** Set a second repository variable, `PUBLISH_RELEASE`, to `true`. Then each release also:
 
 - needs an entry for its version in `CHANGELOG.md`, under a heading like `## v1.2.3 — 2026-12-09`. Without one, the workflow stops before the tests, so nothing is tagged or built;
-- creates a GitHub Release for the new tag, with that entry and the image name as its notes.
+- creates a GitHub Release for the new tag, with that entry and the image name as its notes. Replacing a version updates the notes of its existing release.
 
 Write the entry before starting the release, and pick the bump that gives its version. Without the variable, `CHANGELOG.md` is not read and no GitHub Release is made.
 

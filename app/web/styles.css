@@ -626,16 +626,16 @@ dialog h3 {
 
 /* Settings window */
 
+/* A fixed size: the window never grows with its content. */
 dialog.settings {
   width: min(720px, 92vw);
+  height: min(560px, 85vh);
   padding: 0;
 }
 
 .settings-body {
-  position: relative;
   display: flex;
-  min-height: 360px;
-  max-height: 85vh;
+  height: 100%;
 }
 
 .settings-nav {
@@ -645,6 +645,7 @@ dialog.settings {
   flex-direction: column;
   gap: 2px;
   padding: 12px 8px;
+  overflow: auto;
   background: var(--bg);
   border-right: 1px solid var(--line);
 }
@@ -666,34 +667,28 @@ dialog.settings {
   color: var(--text);
 }
 
-/*
- * Every section shares one grid cell, so the stack is as tall as the
- * tallest section. Past the window's height limit, each section scrolls.
- */
-.settings-stack {
+.settings-main {
   flex: 1;
   min-width: 0;
-  display: grid;
-  grid-template-rows: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
+}
+
+/* The title row stays in place, so the close button never meets the scrollbar. */
+.settings-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 8px 10px 16px;
+  border-bottom: 1px solid var(--line);
 }
 
 .settings-panel {
-  grid-area: 1 / 1;
+  flex: 1;
+  min-height: 0;
   overflow: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
   padding: 16px;
-}
-
-.settings-panel:not(.chosen) {
-  visibility: hidden;
-}
-
-.settings-close {
-  position: absolute;
-  top: 8px;
-  right: 8px;
 }
 
 .font-preview {

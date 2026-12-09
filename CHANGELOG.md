@@ -13,4 +13,3 @@ First public release.
 - Host export and import, protected by a passphrase.
 - Several users, with an admin who manages them.
 - HTTPS with a self-signed certificate, your own certificate, or Caddy in front.
-- Added a screenshot to the README.
