@@ -1,0 +1,219 @@
+# Builds the paneshell Docker image and pushes it to the GitHub Container Registry.
+# Start it by hand from the Actions tab and choose which part of the version to increase.
+# The version is the highest vX.Y.Z git tag, bumped; with no tags yet it counts from v0.0.0.
+# The app is type-checked and tested before a version is reserved, so a broken commit
+# stops the release before any tag or image exists.
+name: Docker image
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Which part of the version to increase"
+        required: true
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+  packages: write
+
+# One release at a time, so two runs never work out the same next version.
+concurrency:
+  group: docker-image
+  cancel-in-progress: false
+
+# The image name is a repository variable, so the same file serves the private repository
+# (paneshell-dev) and the public one (paneshell).
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+  APP_DIR: app
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the image name is set
+        run: |
+          if [ -z "${IMAGE_NAME}" ]; then
+            echo "::error::Set the repository variable IMAGE_NAME under Settings → Secrets and variables → Actions → Variables."
+            exit 1
+          fi
+
+      - name: Check out the code with all tags
+        # actions/checkout creates a SHA-1 repository, which cannot fetch from this SHA-256 one.
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 .
+          git config http.https://github.com/.extraheader \
+            "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-recurse-submodules origin \
+            "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*"
+          git checkout --detach "$GITHUB_SHA"
+
+      - name: Work out the next version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          latest=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
+          if [ -z "$latest" ]; then
+            latest="v0.0.0"
+          fi
+          IFS=. read -r major minor patch <<< "${latest#v}"
+          case "$BUMP" in
+            major)
+              major=$((major + 1)); minor=0; patch=0
+              ;;
+            minor)
+              minor=$((minor + 1)); patch=0
+              ;;
+            patch)
+              patch=$((patch + 1))
+              ;;
+            *)
+              echo "::error::Unknown bump '$BUMP'."
+              exit 1
+              ;;
+          esac
+          version="v${major}.${minor}.${patch}"
+          echo "Last release: ${latest}. This release: ${version}."
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      # Only where PUBLISH_RELEASE is true: the release needs a CHANGELOG.md entry for its
+      # version. Checked before the tests, so a wrong bump stops before any tag or image exists.
+      - name: Read the changelog entry
+        if: vars.PUBLISH_RELEASE == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ ! -f CHANGELOG.md ]; then
+            echo "::error::PUBLISH_RELEASE is set, but there is no CHANGELOG.md."
+            exit 1
+          fi
+          awk -v version="$VERSION" '
+            /^## / { if (found) exit; if ($2 == version) { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/release-notes.md"; then
+            echo "::error::CHANGELOG.md has no entry for ${VERSION}. Add a '## ${VERSION} — <date>' section with its changes, or run again with the bump that matches the top entry."
+            exit 1
+          fi
+          echo "Release notes for ${VERSION}:"
+          cat "$RUNNER_TEMP/release-notes.md"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        working-directory: ${{ env.APP_DIR }}
+        run: npm install --no-audit --no-fund
+
+      - name: Type-check
+        working-directory: ${{ env.APP_DIR }}
+        run: npm run type-check
+
+      - name: Run the tests
+        working-directory: ${{ env.APP_DIR }}
+        run: npm test
+
+      - name: Work out the image name
+        id: image
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "name=${REGISTRY}/${owner}/${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to the GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Refuse a version that already exists
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if output=$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" 2>&1); then
+            echo "::error::${IMAGE}:${VERSION} already exists, but its git tag is missing. Create the tag or remove the image."
+            exit 1
+          fi
+          if ! grep -qi "not found" <<< "$output"; then
+            echo "::error::Could not check whether ${IMAGE}:${VERSION} exists:"
+            echo "$output"
+            exit 1
+          fi
+          echo "${IMAGE}:${VERSION} does not exist yet."
+
+      - name: Reserve the version with a git tag
+        id: tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git tag "$VERSION" "$GITHUB_SHA"
+          git push origin "refs/tags/${VERSION}"
+
+      - name: Work out tags and labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.image.outputs.name }}
+          tags: |
+            type=raw,value=${{ steps.version.outputs.version }}
+            type=raw,value=latest
+          labels: |
+            org.opencontainers.image.title=paneshell
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+
+      # The build context is the app folder: its Dockerfile and .dockerignore sit there.
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ env.APP_DIR }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # APP_TITLE is optional: without the variable the app shows app.title from its settings.
+          build-args: |
+            APP_VERSION=${{ steps.version.outputs.version }}
+            APP_TITLE=${{ vars.APP_TITLE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Only where PUBLISH_RELEASE is true, and only after the image is pushed. If this step
+      # fails, the tag and image stay: create the release by hand from the tag.
+      - name: Create the GitHub Release
+        if: success() && vars.PUBLISH_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.image.outputs.name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          printf '\nImage: `%s:%s`\n' "$IMAGE" "$VERSION" >> "$RUNNER_TEMP/release-notes.md"
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
+
+      # Runs after a failed build and after a cancelled one alike. Without it the tag
+      # would stay behind with no image, and the next run would skip that version.
+      - name: Release the version again when the build did not finish
+        if: always() && steps.tag.outcome == 'success' && steps.build.outcome != 'success'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git push --delete origin "refs/tags/${VERSION}"
+          echo "::warning::The build did not finish, so the tag ${VERSION} was removed again."

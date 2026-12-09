@@ -1,0 +1,707 @@
+:root {
+  color-scheme: dark;
+  --bg: #14161a;
+  --panel: #1c1f25;
+  --line: #2c3038;
+  --text: #d7dae0;
+  --muted: #8b919c;
+  --accent: #4f8cff;
+  --danger: #e5534b;
+  font-family: system-ui, sans-serif;
+  font-size: 14px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+}
+
+/* Controls */
+
+button {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+button:hover {
+  border-color: var(--accent);
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+button.danger {
+  color: var(--danger);
+}
+
+button.icon {
+  background: none;
+  border: none;
+  padding: 2px 6px;
+  color: var(--muted);
+}
+
+button.icon:hover {
+  color: var(--text);
+}
+
+button.link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent);
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 6px 8px;
+  width: 100%;
+}
+
+textarea {
+  font-family: ui-monospace, monospace;
+  resize: vertical;
+}
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+}
+
+label.check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+label.check input {
+  width: auto;
+}
+
+a {
+  color: var(--accent);
+}
+
+.error {
+  color: var(--danger);
+  margin: 0;
+  min-height: 1em;
+}
+
+.hint {
+  color: var(--muted);
+  margin: auto;
+  padding: 24px;
+  text-align: center;
+}
+
+.note {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 0;
+  word-break: break-all;
+}
+
+/* Sign-in */
+
+.sign-in {
+  width: 320px;
+  margin: 12vh auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Layout */
+
+.app {
+  display: flex;
+  height: 100%;
+}
+
+.sidebar {
+  width: 240px;
+  flex: none;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  padding: 12px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--line);
+}
+
+.brand .version {
+  margin-left: 6px;
+  font-weight: normal;
+  color: var(--muted);
+}
+
+.brand .collapse {
+  margin-left: auto;
+}
+
+/* Collapsed, the sidebar is a strip holding only the expand button. */
+.sidebar.collapsed {
+  width: auto;
+}
+
+.sidebar.collapsed > :not(.sidebar-expand),
+.sidebar:not(.collapsed) > .sidebar-expand {
+  display: none;
+}
+
+.sidebar .sidebar-expand {
+  padding: 12px 8px;
+}
+
+.hosts {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  flex: 1;
+  overflow: auto;
+}
+
+.search-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 6px 6px 0;
+}
+
+.host-search {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+
+.search-row .fold-all {
+  font-size: 16px;
+}
+
+.search-row .fold-all:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.hosts .host {
+  display: flex;
+  align-items: center;
+  border-radius: 4px;
+}
+
+.hosts .host:hover {
+  background: var(--bg);
+}
+
+.hosts .grip {
+  padding: 0 2px 0 4px;
+  color: var(--muted);
+  cursor: grab;
+  user-select: none;
+}
+
+.hosts .group ul {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 10px;
+}
+
+.hosts .group-name {
+  display: flex;
+  width: 100%;
+  gap: 6px;
+  text-align: left;
+  background: none;
+  border: none;
+  border-radius: 4px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.hosts .group-name .count {
+  margin-left: auto;
+  font-weight: normal;
+}
+
+.hosts .dragging {
+  opacity: 0.5;
+}
+
+.hosts .drop-before {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.hosts .drop-after {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.hosts .drop-into {
+  outline: 2px solid var(--accent);
+}
+
+.hosts .host-name {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  background: none;
+  border: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hosts .empty {
+  color: var(--muted);
+  padding: 8px;
+}
+
+.host-actions {
+  display: flex;
+  gap: 6px;
+  margin: 6px;
+}
+
+.host-actions button {
+  padding: 4px 6px;
+}
+
+.host-actions .add-host {
+  flex: 1;
+}
+
+.account {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.account .who {
+  flex-basis: 100%;
+  color: var(--muted);
+}
+
+.account button {
+  flex: 1;
+}
+
+.workspace {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Tabs */
+
+.tab-bar {
+  display: flex;
+  gap: 2px;
+  flex: none;
+  overflow-x: auto;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 4px 6px 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tab.active {
+  color: var(--text);
+  background: var(--bg);
+}
+
+.stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.tab-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
+/* Splits and panes */
+
+.split {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+.split.row {
+  flex-direction: row;
+}
+
+.split.column {
+  flex-direction: column;
+}
+
+.divider {
+  flex: none;
+  background: var(--line);
+}
+
+.split.row > .divider {
+  width: 4px;
+  cursor: col-resize;
+}
+
+.split.column > .divider {
+  height: 4px;
+  cursor: row-resize;
+}
+
+.pane {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid transparent;
+}
+
+.pane.focused {
+  border-color: var(--accent);
+}
+
+.pane-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding: 2px 4px 2px 8px;
+  background: var(--panel);
+  color: var(--muted);
+}
+
+.pane-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Fills the rest of the bar, so the buttons stay on the right. */
+.pane-detail {
+  flex: 1;
+  min-width: 0;
+  margin-left: 8px;
+  opacity: 0.7;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pane-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.pane-status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  text-align: center;
+  background: rgb(20 22 26 / 0.85);
+}
+
+.terminal {
+  flex: 1;
+  min-height: 0;
+  background: #000;
+}
+
+/* The fit addon subtracts the padding of .xterm, not of its box. */
+.terminal .xterm {
+  padding: 4px;
+}
+
+/* Files */
+
+.files-bar {
+  display: flex;
+  gap: 6px;
+  flex: none;
+  padding: 6px;
+}
+
+.files-bar .path {
+  flex: 1;
+}
+
+.files-message {
+  color: var(--muted);
+  min-height: 1.2em;
+  padding: 0 8px;
+}
+
+.files-scroll {
+  flex: 1;
+  overflow: auto;
+}
+
+table.files {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.files th,
+.files td {
+  text-align: left;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.files td.num {
+  text-align: right;
+}
+
+.row-actions {
+  text-align: right;
+}
+
+.row-actions button {
+  padding: 1px 6px;
+  margin-left: 4px;
+}
+
+/* Dialogs */
+
+dialog {
+  width: min(480px, 92vw);
+  padding: 16px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.5);
+}
+
+dialog form,
+.fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+dialog h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+/* A number field with its value in days beside it, in the Server settings. */
+.number-in-days {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.in-days {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+dialog h3 {
+  margin: 8px 0 0;
+  font-size: 14px;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+.actions .spacer {
+  flex: 1;
+}
+
+.user-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.user-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.user-list li span {
+  flex: 1;
+}
+
+.credential-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.credential-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.credential-list .credential-name {
+  text-align: left;
+}
+
+.credential-list .count,
+.credential-list .empty {
+  color: var(--muted);
+}
+
+/* Settings window */
+
+dialog.settings {
+  width: min(720px, 92vw);
+  padding: 0;
+}
+
+.settings-body {
+  position: relative;
+  display: flex;
+  min-height: 360px;
+  max-height: 85vh;
+}
+
+.settings-nav {
+  flex: none;
+  width: 160px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 8px;
+  background: var(--bg);
+  border-right: 1px solid var(--line);
+}
+
+.settings-nav button {
+  text-align: left;
+  background: none;
+  border-color: transparent;
+  color: var(--muted);
+}
+
+.settings-nav button:hover {
+  color: var(--text);
+}
+
+.settings-nav button[aria-selected="true"] {
+  background: var(--panel);
+  border-color: var(--line);
+  color: var(--text);
+}
+
+/*
+ * Every section shares one grid cell, so the stack is as tall as the
+ * tallest section. Past the window's height limit, each section scrolls.
+ */
+.settings-stack {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.settings-panel {
+  grid-area: 1 / 1;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+}
+
+.settings-panel:not(.chosen) {
+  visibility: hidden;
+}
+
+.settings-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+}
+
+.font-preview {
+  margin: 0;
+  padding: 8px;
+  color: var(--text);
+  background: #000;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  overflow: hidden;
+}

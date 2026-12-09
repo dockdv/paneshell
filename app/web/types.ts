@@ -1,0 +1,118 @@
+export type PaneKind = "terminal" | "files";
+
+export interface User {
+  id: number;
+  username: string;
+  isAdmin: boolean;
+}
+
+export interface AuthField {
+  name: string;
+  label: string;
+  input: "password" | "textarea";
+  required: boolean;
+  hint?: string;
+}
+
+/** One sign-in question from the server. echo is false for secrets. */
+export interface SecretPrompt {
+  prompt: string;
+  echo: boolean;
+}
+
+export interface AuthMethodInfo {
+  type: string;
+  label: string;
+  fields: AuthField[];
+}
+
+/**
+ * A font a user may pick for terminals: its name in the list, and its CSS
+ * font stack. A font the app bundles names the stylesheets that load it.
+ */
+export interface TerminalFont {
+  label: string;
+  family: string;
+  stylesheets?: string[];
+}
+
+/** The user's terminal font, by label, and font size in pixels. */
+export interface TerminalChoice {
+  font: string;
+  fontSize: number;
+}
+
+/** What GET /api/me returns: the user plus the settings the browser needs. */
+export interface Me {
+  user: User;
+  /** The release version; empty when the build has none. */
+  version: string;
+  /** The name to show in the header and the browser tab. */
+  title: string;
+  /** The tabs and panes saved last time, as the workspace wrote them, or null. */
+  layout: unknown;
+  /** The user's own font and size, with the fonts and size limits on offer. */
+  terminal: TerminalChoice & {
+    scrollback: number;
+    fontSizeMin: number;
+    fontSizeMax: number;
+    fonts: TerminalFont[];
+  };
+  defaultPort: number;
+  maxUploadBytes: number;
+  authMethods: AuthMethodInfo[];
+}
+
+/** A setting an admin changes for everyone, as GET /api/server-settings lists it. */
+export interface ServerSettingView {
+  path: string;
+  label: string;
+  unit: string;
+  /** When a change takes effect. */
+  note: string;
+  value: number;
+  default: number;
+  min: number;
+  max: number;
+}
+
+/** What the layout saves for one pane, so it can come back after the page goes away. */
+export interface PaneState {
+  kind: PaneKind | "empty";
+  hostId?: number;
+  /** The server session to attach to again. */
+  paneId?: string | null;
+  /** A files pane's folder. */
+  path?: string;
+}
+
+export interface HostView {
+  id: number;
+  name: string;
+  address: string;
+  port: number;
+  username: string;
+  /** The host's own sign-in method; empty when it uses a credential. */
+  authType: string;
+  credentialId: number | null;
+  hostKey: string | null;
+  /** The sidebar group; empty for none. */
+  group: string;
+}
+
+/** A saved credential, without its secret. */
+export interface CredentialView {
+  id: number;
+  name: string;
+  authType: string;
+  /** The names of the hosts that sign in with it. */
+  hosts: string[];
+}
+
+export interface FileEntry {
+  name: string;
+  dir: boolean;
+  link: boolean;
+  size: number;
+  mtime: number;
+}

@@ -1,0 +1,14 @@
+{$PANESHELL_DOMAIN} {
+	# Caddy's own certificate authority. Browsers warn until you trust its root
+	# certificate, which Caddy keeps in the caddy-data volume at
+	# /data/caddy/pki/authorities/local/root.crt.
+	#
+	# For a Let's Encrypt certificate instead, delete the next line. The domain
+	# must then point at this server, and ports 80 and 443 must be reachable
+	# from the internet.
+	tls internal
+
+	# The app's port is server.port in config/settings.json. Caddy passes
+	# WebSockets and the original Host header through by default.
+	reverse_proxy paneshell:8443
+}

@@ -1,0 +1,36 @@
+# Runs Paneshell behind Caddy, which serves HTTPS on ports 80 and 443.
+# Set the domain in a .env file next to this one:  PANESHELL_DOMAIN=paneshell.example.com
+# Start it with:  docker compose -f docker-compose.caddy.yml up -d
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      PANESHELL_DOMAIN: "${PANESHELL_DOMAIN:?Set PANESHELL_DOMAIN in .env}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - paneshell
+
+  paneshell:
+    image: ghcr.io/dockdv/paneshell:latest
+    restart: unless-stopped
+    # Reachable only through Caddy, on the internal network.
+    environment:
+      # Caddy handles HTTPS, so the app serves plain HTTP to it.
+      TLS_DISABLED: "true"
+      # Caddy is one proxy hop: trust its forwarded protocol and client address.
+      TRUST_PROXY: "1"
+    volumes:
+      - paneshell-data:/data
+
+volumes:
+  paneshell-data:
+  caddy-data:
+  caddy-config:

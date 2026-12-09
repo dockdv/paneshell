@@ -1,0 +1,27 @@
+# Runs the image that the "Docker image" GitHub workflow publishes, on its own.
+# It serves HTTPS with a self-signed certificate that it creates in /data.
+# For Caddy in front instead, use docker-compose.caddy.yml.
+# To pin a release, use its version tag (such as :v1.2.3) instead of :latest.
+services:
+  paneshell:
+    image: ghcr.io/dockdv/paneshell:latest
+    restart: unless-stopped
+    # host:container. The container side is server.port in config/settings.json.
+    ports:
+      - "8443:8443"
+    volumes:
+      - paneshell-data:/data
+    # Optional settings. Uncomment the block and the lines you need.
+    # environment:
+    #   # Names and addresses to put in the self-signed certificate, comma-separated.
+    #   # localhost is always included.
+    #   TLS_HOSTNAMES: "paneshell.lan,10.0.4.30"
+    #   # Your own certificate instead: mount the files and give their paths.
+    #   # Send the container SIGHUP after renewing them (docker kill -s HUP <container>).
+    #   TLS_CERT_FILE: "/certs/fullchain.pem"
+    #   TLS_KEY_FILE: "/certs/privkey.pem"
+    #   # Without it, a key file is created in /data on first start.
+    #   SECRET_KEY: "<32 random bytes, base64>"
+
+volumes:
+  paneshell-data:

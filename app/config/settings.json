@@ -1,0 +1,84 @@
+{
+  "app": {
+    "title": "Paneshell"
+  },
+  "server": {
+    "port": 8443
+  },
+  "tls": {
+    "selfSignedValidityDays": 3650
+  },
+  "auth": {
+    "sessionLifetimeHours": 720,
+    "sessionLifetimeHoursMin": 1,
+    "sessionLifetimeHoursMax": 8760,
+    "loginAttempts": {
+      "max": 5,
+      "windowMinutes": 15
+    }
+  },
+  "ssh": {
+    "defaultPort": 22,
+    "readyTimeoutSeconds": 20,
+    "keepaliveIntervalSeconds": 30,
+    "keepaliveCountMax": 3
+  },
+  "terminal": {
+    "scrollback": 10000,
+    "scrollbackMin": 1000,
+    "scrollbackMax": 100000,
+    "fontSize": 14,
+    "fontSizeMin": 8,
+    "fontSizeMax": 32,
+    "fonts": [
+      { "label": "JetBrains Mono", "family": "'JetBrains Mono', monospace", "stylesheets": ["fonts/jetbrains-mono/400.css", "fonts/jetbrains-mono/700.css"] },
+      { "label": "Anonymous Pro", "family": "'Anonymous Pro', monospace", "stylesheets": ["fonts/anonymous-pro/400.css", "fonts/anonymous-pro/700.css"] },
+      { "label": "Atkinson Hyperlegible Mono", "family": "'Atkinson Hyperlegible Mono', monospace", "stylesheets": ["fonts/atkinson-hyperlegible-mono/400.css", "fonts/atkinson-hyperlegible-mono/700.css"] },
+      { "label": "Azeret Mono", "family": "'Azeret Mono', monospace", "stylesheets": ["fonts/azeret-mono/400.css", "fonts/azeret-mono/700.css"] },
+      { "label": "B612 Mono", "family": "'B612 Mono', monospace", "stylesheets": ["fonts/b612-mono/400.css", "fonts/b612-mono/700.css"] },
+      { "label": "Cascadia Code", "family": "'Cascadia Code', monospace", "stylesheets": ["fonts/cascadia-code/400.css", "fonts/cascadia-code/700.css"] },
+      { "label": "Cascadia Mono", "family": "'Cascadia Mono', monospace", "stylesheets": ["fonts/cascadia-mono/400.css", "fonts/cascadia-mono/700.css"] },
+      { "label": "Commit Mono", "family": "'Commit Mono', monospace", "stylesheets": ["fonts/commit-mono/400.css", "fonts/commit-mono/700.css"] },
+      { "label": "Courier Prime", "family": "'Courier Prime', monospace", "stylesheets": ["fonts/courier-prime/400.css", "fonts/courier-prime/700.css"] },
+      { "label": "Cousine", "family": "'Cousine', monospace", "stylesheets": ["fonts/cousine/400.css", "fonts/cousine/700.css"] },
+      { "label": "DejaVu Mono", "family": "'DejaVu Mono', monospace", "stylesheets": ["fonts/dejavu-mono/400.css", "fonts/dejavu-mono/700.css"] },
+      { "label": "Fira Code", "family": "'Fira Code', monospace", "stylesheets": ["fonts/fira-code/400.css", "fonts/fira-code/700.css"] },
+      { "label": "Fira Mono", "family": "'Fira Mono', monospace", "stylesheets": ["fonts/fira-mono/400.css", "fonts/fira-mono/700.css"] },
+      { "label": "Geist Mono", "family": "'Geist Mono', monospace", "stylesheets": ["fonts/geist-mono/400.css", "fonts/geist-mono/700.css"] },
+      { "label": "IBM Plex Mono", "family": "'IBM Plex Mono', monospace", "stylesheets": ["fonts/ibm-plex-mono/400.css", "fonts/ibm-plex-mono/700.css"] },
+      { "label": "Inconsolata", "family": "'Inconsolata', monospace", "stylesheets": ["fonts/inconsolata/400.css", "fonts/inconsolata/700.css"] },
+      { "label": "Intel One Mono", "family": "'Intel One Mono', monospace", "stylesheets": ["fonts/intel-one-mono/400.css", "fonts/intel-one-mono/700.css"] },
+      { "label": "Iosevka", "family": "'Iosevka', monospace", "stylesheets": ["fonts/iosevka/400.css", "fonts/iosevka/700.css"] },
+      { "label": "Martian Mono", "family": "'Martian Mono', monospace", "stylesheets": ["fonts/martian-mono/400.css", "fonts/martian-mono/700.css"] },
+      { "label": "Monaspace Neon", "family": "'Monaspace Neon', monospace", "stylesheets": ["fonts/monaspace-neon/400.css", "fonts/monaspace-neon/700.css"] },
+      { "label": "Noto Sans Mono", "family": "'Noto Sans Mono', monospace", "stylesheets": ["fonts/noto-sans-mono/400.css", "fonts/noto-sans-mono/700.css"] },
+      { "label": "Overpass Mono", "family": "'Overpass Mono', monospace", "stylesheets": ["fonts/overpass-mono/400.css", "fonts/overpass-mono/700.css"] },
+      { "label": "Red Hat Mono", "family": "'Red Hat Mono', monospace", "stylesheets": ["fonts/red-hat-mono/400.css", "fonts/red-hat-mono/700.css"] },
+      { "label": "Roboto Mono", "family": "'Roboto Mono', monospace", "stylesheets": ["fonts/roboto-mono/400.css", "fonts/roboto-mono/700.css"] },
+      { "label": "Sometype Mono", "family": "'Sometype Mono', monospace", "stylesheets": ["fonts/sometype-mono/400.css", "fonts/sometype-mono/700.css"] },
+      { "label": "Source Code Pro", "family": "'Source Code Pro', monospace", "stylesheets": ["fonts/source-code-pro/400.css", "fonts/source-code-pro/700.css"] },
+      { "label": "Space Mono", "family": "'Space Mono', monospace", "stylesheets": ["fonts/space-mono/400.css", "fonts/space-mono/700.css"] },
+      { "label": "Ubuntu Mono", "family": "'Ubuntu Mono', monospace", "stylesheets": ["fonts/ubuntu-mono/400.css", "fonts/ubuntu-mono/700.css"] },
+      { "label": "Victor Mono", "family": "'Victor Mono', monospace", "stylesheets": ["fonts/victor-mono/400.css", "fonts/victor-mono/700.css"] },
+      { "label": "Browser default", "family": "monospace" },
+      { "label": "Consolas (if installed)", "family": "Consolas, monospace" },
+      { "label": "Menlo (if installed)", "family": "Menlo, monospace" }
+    ]
+  },
+  "panes": {
+    "detachedHours": 720,
+    "detachedHoursMin": 1,
+    "detachedHoursMax": 2160
+  },
+  "sftp": {
+    "maxUploadBytes": 2147483648
+  },
+  "transfer": {
+    "maxImportBytes": 10485760,
+    "scrypt": {
+      "cost": 32768,
+      "blockSize": 8,
+      "parallelization": 1
+    }
+  }
+}
