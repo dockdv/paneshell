@@ -7,6 +7,8 @@ A small self-hosted web app for SSH.
 - Panes keep running when you leave the page. Reload, come back later, sign in again or switch computers, and your tabs come back as you left them.
 - An SFTP file browser.
 
+![Paneshell UI](app/paneshell-ui.png)
+
 ## Maintenance
 
 Paneshell is meant to stay a simple SSH client. No new features are planned.
