@@ -31,10 +31,14 @@ interface Tab {
   panes: Set<Pane>;
 }
 
+// The type a dragged tab carries. It isn't text, so no input or terminal takes the drop.
+const TAB_DRAG_TYPE = "application/x-paneshell-tab";
+
 /**
  * Tabs, each holding panes that split into rows and columns. The layout
  * lives in the DOM itself: a split is a box holding two children and a
  * divider, and closing a pane lets its sibling take the box's place.
+ * Dragging a tab along the tab bar moves it.
  *
  * Every change is saved on the server, so a reload, another computer or
  * signing in again gets the same tabs back, attached to the same sessions.
@@ -46,6 +50,7 @@ export class Workspace implements PaneOwner {
   private readonly tabs: Tab[] = [];
   private active: Tab | null = null;
   private focused: Pane | null = null;
+  private dragging: Tab | null = null;
   /** True while the saved tabs are rebuilt, which is no change to save. */
   private restoring = false;
   private saving = false;
@@ -57,6 +62,20 @@ export class Workspace implements PaneOwner {
   ) {
     container.append(this.tabBar, this.stage);
     this.stage.append(this.welcome);
+    this.tabBar.addEventListener("dragover", (event) => {
+      if (!this.dragging) return;
+      event.preventDefault();
+      this.markDrop(this.tabAfter(event.clientX));
+    });
+    this.tabBar.addEventListener("dragleave", (event) => {
+      if (!this.tabBar.contains(event.relatedTarget as Node | null)) this.clearMarks();
+    });
+    this.tabBar.addEventListener("drop", (event) => {
+      if (!this.dragging) return;
+      event.preventDefault();
+      this.clearMarks();
+      this.moveTab(this.dragging, this.tabAfter(event.clientX));
+    });
   }
 
   /**
@@ -151,7 +170,7 @@ export class Workspace implements PaneOwner {
     const label = h("span", {}, panes[0]?.title ?? "");
     const tab: Tab = {
       body: h("div", { class: "tab-body" }),
-      button: h("div", { class: "tab" }),
+      button: h("div", { class: "tab", draggable: "true" }),
       label,
       panes: new Set(),
     };
@@ -174,6 +193,18 @@ export class Workspace implements PaneOwner {
     tab.button.addEventListener("click", () => {
       this.activate(tab);
       this.save();
+    });
+    tab.button.addEventListener("dragstart", (event) => {
+      this.dragging = tab;
+      // Some browsers start no drag without data.
+      event.dataTransfer?.setData(TAB_DRAG_TYPE, "tab");
+      if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+      tab.button.classList.add("dragging");
+    });
+    tab.button.addEventListener("dragend", () => {
+      this.dragging = null;
+      tab.button.classList.remove("dragging");
+      this.clearMarks();
     });
     tab.body.append(root);
     this.tabs.push(tab);
@@ -210,7 +241,37 @@ export class Workspace implements PaneOwner {
     if (first && !(this.focused && tab.panes.has(this.focused))) this.focus(first);
   }
 
+  /** The tab that a drop at x lands before, or null for the end. The dragged tab doesn't count. */
+  private tabAfter(x: number): Tab | null {
+    const after = this.tabs.find((tab) => {
+      const box = tab.button.getBoundingClientRect();
+      return tab !== this.dragging && x < box.left + box.width / 2;
+    });
+    return after ?? null;
+  }
+
+  /** Marks where the dragged tab would land. */
+  private markDrop(before: Tab | null): void {
+    this.clearMarks();
+    if (before) before.button.classList.add("drop-before");
+    else this.tabs.at(-1)?.button.classList.add("drop-after");
+  }
+
+  private clearMarks(): void {
+    for (const tab of this.tabs) tab.button.classList.remove("drop-before", "drop-after");
+  }
+
+  /** Moves a tab just before another one, or to the end. Its panes stay where they are. */
+  private moveTab(tab: Tab, before: Tab | null): void {
+    this.tabs.splice(this.tabs.indexOf(tab), 1);
+    this.tabs.splice(before ? this.tabs.indexOf(before) : this.tabs.length, 0, tab);
+    this.tabBar.insertBefore(tab.button, before?.button ?? null);
+    this.save();
+  }
+
   private closeTab(tab: Tab): void {
+    // A removed tab gets no dragend.
+    if (this.dragging === tab) this.dragging = null;
     for (const pane of tab.panes) pane.dispose();
     if (this.focused && tab.panes.has(this.focused)) this.focused = null;
     tab.panes.clear();

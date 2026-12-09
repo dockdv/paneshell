@@ -118,6 +118,8 @@ abstract class ConnectedPane extends Pane {
   protected paneId: string | null = null;
   private socket: WebSocket | null = null;
   private readonly status = h("div", { class: "pane-status" });
+  /** Whether the status shows a button that connects again. */
+  private canReconnect = false;
 
   /** saved is the pane's state from the last layout, when it comes back after the page went away. */
   constructor(
@@ -190,14 +192,14 @@ abstract class ConnectedPane extends Pane {
       this.socket = null;
       this.setDetail("");
       this.onClosed();
-      if (this.status.hidden) this.showStatus("Disconnected", "Reconnect");
+      if (!this.canReconnect) this.showStatus("Disconnected", "Reconnect");
     };
   }
 
   private receive(message: Message): void {
     switch (message.type) {
       case "hostkey":
-        this.answerHostKey(message);
+        this.askHostKey(message);
         break;
       case "prompt":
         void this.answerPrompt(message);
@@ -227,13 +229,86 @@ abstract class ConnectedPane extends Pane {
     }
   }
 
-  private answerHostKey(message: Message): void {
-    const accept = confirm(
-      `First connection to ${String(message.address)}.\n\n` +
-        `Host key fingerprint:\n${String(message.fingerprint)}\n\n` +
-        "Trust this host and connect?",
+  /**
+   * Asks, inside the pane, whether to trust the server's host key. previous
+   * is the saved key when the server's differs from it, and null on a first
+   * connection. Cancel takes the focus, so a stray Enter never trusts a key.
+   */
+  private askHostKey(message: Message): void {
+    const previous = typeof message.previous === "string" ? message.previous : null;
+    const fingerprint = String(message.fingerprint);
+    const changed = previous !== null;
+    const answer = (accept: boolean): void => {
+      if (this.send({ type: "hostkey-answer", accept })) {
+        this.showStatus(accept ? `Connecting to ${this.target.name}…` : "Cancelling…");
+      }
+    };
+    const title = changed ? "Host key changed" : "Verify the new host";
+    const cancel = h("button", { onclick: () => answer(false) }, "Cancel");
+    this.canReconnect = false;
+    this.status.hidden = false;
+    this.status.replaceChildren(
+      h(
+        "div",
+        { class: changed ? "host-key changed" : "host-key", role: "alertdialog", "aria-label": title },
+        h("h2", {}, title),
+        h("p", { class: "host-key-address" }, `${String(message.address)}:${String(message.port)}`),
+        h(
+          "p",
+          { class: "host-key-notice" },
+          changed
+            ? "The server's key is not the one you trusted before. The server may have been reinstalled, " +
+                "or someone may be intercepting the connection. Accept only if you expected this change."
+            : "This is the first connection to this host. Check that the fingerprint is the server's own " +
+                "before you accept it.",
+        ),
+        previous === null ? null : this.fingerprintRow("Previous fingerprint", previous),
+        this.fingerprintRow(changed ? "New fingerprint" : "Fingerprint", fingerprint),
+        h(
+          "div",
+          { class: "actions" },
+          h("span", { class: "spacer" }),
+          cancel,
+          h(
+            "button",
+            { class: changed ? "danger-fill" : "primary", onclick: () => answer(true) },
+            changed ? "Accept new key" : "Accept and continue",
+          ),
+        ),
+      ),
     );
-    this.send({ type: "hostkey-answer", accept });
+    if (this.el.classList.contains("focused")) cancel.focus();
+  }
+
+  /** A labelled fingerprint with a button that copies it. */
+  private fingerprintRow(label: string, value: string): HTMLElement {
+    const copy: HTMLButtonElement = h(
+      "button",
+      {
+        onclick: async () => {
+          try {
+            await this.clipboard().writeText(value);
+            copy.textContent = "Copied";
+          } catch (error) {
+            copy.textContent = "Not copied";
+            copy.title = messageOf(error);
+          }
+        },
+      },
+      "Copy",
+    );
+    return h(
+      "div",
+      { class: "fingerprint" },
+      h("span", { class: "note" }, label),
+      h("div", { class: "fingerprint-value" }, h("code", {}, value), copy),
+    );
+  }
+
+  /** The browser's clipboard, which it offers only over HTTPS or on localhost. */
+  protected clipboard(): Clipboard {
+    if (!navigator.clipboard) throw new Error("The clipboard needs the app to be served over HTTPS.");
+    return navigator.clipboard;
   }
 
   private open(): void {
@@ -252,6 +327,7 @@ abstract class ConnectedPane extends Pane {
 
   /** action, when given, labels a button that connects again. */
   private showStatus(text: string, action?: string): void {
+    this.canReconnect = action !== undefined;
     this.status.hidden = false;
     this.status.replaceChildren(
       h("p", {}, text),
@@ -260,6 +336,7 @@ abstract class ConnectedPane extends Pane {
   }
 
   private hideStatus(): void {
+    this.canReconnect = false;
     this.status.hidden = true;
     this.status.replaceChildren();
   }
@@ -496,12 +573,6 @@ export class TerminalPane extends ConnectedPane {
   /** Pastes as typing would, so a pasted line can also answer a sign-in prompt. */
   private async paste(): Promise<void> {
     this.term.paste(await this.clipboard().readText());
-  }
-
-  /** The browser's clipboard, which it offers only over HTTPS or on localhost. */
-  private clipboard(): Clipboard {
-    if (!navigator.clipboard) throw new Error("The clipboard needs the app to be served over HTTPS.");
-    return navigator.clipboard;
   }
 }
 

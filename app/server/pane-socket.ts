@@ -216,20 +216,20 @@ class PaneSocket implements PaneOutput {
   }
 
   /**
-   * A known key must match. An unknown key is shown to the user, and
-   * saved if they trust it. A changed key is refused outright.
+   * A key that matches the saved one is trusted. An unknown or changed key
+   * is shown to the user, and saved if they trust it.
    */
   private async checkHostKey(host: HostConnection, fingerprint: string): Promise<boolean> {
     if (host.hostKey === fingerprint) return true;
-    if (host.hostKey) {
-      this.hostKeyProblem =
-        `The host key of ${host.address} changed. Expected ${host.hostKey}, got ${fingerprint}. ` +
-        "If you expected this, forget the saved key in the host's settings.";
-      return false;
-    }
     const accept = await new Promise<boolean>((resolve) => {
       this.hostKeyAnswer = resolve;
-      this.json({ type: "hostkey", address: host.address, fingerprint });
+      this.json({
+        type: "hostkey",
+        address: host.address,
+        port: host.port,
+        fingerprint,
+        previous: host.hostKey,
+      });
     });
     if (accept) this.deps.hosts.trustHostKey(this.userId, host.id, fingerprint);
     else this.hostKeyProblem = "The host key was not trusted";

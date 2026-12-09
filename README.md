@@ -3,7 +3,7 @@
 A small self-hosted web app for SSH.
 
 - Saved hosts for each user.
-- Terminals in tabs, split into panes. A connected pane shows the host address in its title bar.
+- Terminals in tabs, split into panes. Drag a tab along the tab bar to move it. A connected pane shows the host address in its title bar.
 - Panes keep running when you leave the page. Reload, come back later, sign in again or switch computers, and your tabs come back as you left them.
 - An SFTP file browser.
 
@@ -138,7 +138,7 @@ Write the entry before starting the release, and pick the bump that gives its ve
   - Drop it on another host to put it before or after that host.
   - Drop it on a group header to move it to the end of that group.
   - Drop it on the empty space below the list to take it out of its group.
-- **Touch screens** can't drag. Change a host's group in its form instead.
+- **Touch screens** can't drag hosts or tabs. Change a host's group in its form instead.
 - **Search:** type in the box above the list. It matches parts of the name, address, username or group. Several words must all match.
   - **Enter** opens a terminal on the first match. **Esc** clears the box.
   - Groups with matches open while you search.
