@@ -2,7 +2,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { ADJUSTABLE_SETTINGS, loadSettings, missingFontFiles, SETTING_PATHS, valueAt } from "../server/settings.js";
+import {
+  ADJUSTABLE_SETTINGS,
+  FIXED_RANGES,
+  loadSettings,
+  missingFontFiles,
+  NAME_LISTS,
+  SETTING_PATHS,
+  valueAt,
+} from "../server/settings.js";
 import { SETTINGS_FILE } from "./helpers.js";
 
 type Raw = Record<string, any>;
@@ -83,6 +91,80 @@ describe("settings", () => {
     expect(() => loadEdited(change)).toThrow("terminal.fonts");
   });
 
+  it.each([
+    ["no key types", (raw: Raw) => delete raw.keys.types],
+    ["an empty key type list", (raw: Raw) => (raw.keys.types = [])],
+    ["a key type with an empty label", (raw: Raw) => (raw.keys.types[0].label = " ")],
+    ["a key type label twice", (raw: Raw) => raw.keys.types.push({ ...raw.keys.types[0] })],
+    ["a key type ssh2 can't make", (raw: Raw) => (raw.keys.types[0].type = "no-such-type")],
+    ["key bits that aren't a positive whole number", (raw: Raw) => (raw.keys.types[0].bits = 0)],
+  ])("refuses %s", (_name, change) => {
+    expect(() => loadEdited(change)).toThrow("keys.types");
+  });
+
+  it.each([
+    ["no key cipher", (raw: Raw) => delete raw.keys.cipher],
+    ["a blank key cipher", (raw: Raw) => (raw.keys.cipher = " ")],
+  ])("refuses %s", (_name, change) => {
+    expect(() => loadEdited(change)).toThrow("keys.cipher");
+  });
+
+  describe.each([...NAME_LISTS])("%s", (list) => {
+    /** Replaces the list's value with what change makes of it. */
+    const edit =
+      (change: (value: any) => unknown) =>
+      (raw: Raw): void => {
+        const keys = list.split(".");
+        const last = keys.pop() as string;
+        let node = raw;
+        for (const key of keys) node = node[key];
+        node[last] = change(node[last]);
+      };
+
+    it.each([
+      ["missing", () => undefined],
+      ["empty", () => []],
+      ["not a list", (value: any) => value[0]],
+      ["with a blank name", (value: any) => [...value, " "]],
+      ["with a name twice", (value: any) => [...value, value[0]]],
+    ])("is refused %s", (_name, change) => {
+      expect(() => loadEdited(edit(change))).toThrow(list);
+    });
+  });
+
+  it.each([
+    ["a broadcast address that isn't IPv4", "broadcastAddress", (raw: Raw) => (raw.wakeOnLan.broadcastAddress = "all")],
+    ["a port past the last one", "port", (raw: Raw) => (raw.wakeOnLan.port = 65536)],
+    [
+      "a ping that may wait as long as its command may run",
+      "pingTimeoutSeconds",
+      (raw: Raw) => (raw.wakeOnLan.pingTimeoutSeconds = raw.wakeOnLan.commandTimeoutSeconds),
+    ],
+    ["an empty local ping", "localPing", (raw: Raw) => (raw.wakeOnLan.localPing = [])],
+    ["a local ping that isn't a list", "localPing", (raw: Raw) => (raw.wakeOnLan.localPing = "ping")],
+    ["a local ping with a blank part", "localPing", (raw: Raw) => raw.wakeOnLan.localPing.push(" ")],
+    ["a reply time pattern without a group", "pingTimePattern", (raw: Raw) => (raw.wakeOnLan.pingTimePattern = "time")],
+    ["a reply time pattern that doesn't compile", "pingTimePattern", (raw: Raw) => (raw.wakeOnLan.pingTimePattern = "(")],
+    ["a MAC pattern without the card group", "macLookup.pattern", (raw: Raw) => (raw.wakeOnLan.macLookup.pattern = "(?<mac>.+)")],
+    ["a MAC pattern that doesn't compile", "macLookup.pattern", (raw: Raw) => (raw.wakeOnLan.macLookup.pattern = "(")],
+    ["no MAC lookups", "macLookup.commands", (raw: Raw) => (raw.wakeOnLan.macLookup.commands = [])],
+    ["a MAC lookup without a label", "macLookup.commands", (raw: Raw) => delete raw.wakeOnLan.macLookup.commands[0].label],
+    ["a MAC lookup with a blank command", "macLookup.commands", (raw: Raw) => (raw.wakeOnLan.macLookup.commands[0].command = " ")],
+    ["a MAC lookup with a blank script", "macLookup.commands", (raw: Raw) => (raw.wakeOnLan.macLookup.commands[0].script = " ")],
+    [
+      "two MAC lookups with one label",
+      "macLookup.commands",
+      (raw: Raw) => raw.wakeOnLan.macLookup.commands.push({ ...raw.wakeOnLan.macLookup.commands[0] }),
+    ],
+    [
+      "a MAC lookup that doesn't use the address",
+      "macLookup.commands",
+      (raw: Raw) => (raw.wakeOnLan.macLookup.commands[0] = { label: "blind", command: "true" }),
+    ],
+  ])("refuses %s for waking", (_name, setting, change) => {
+    expect(() => loadEdited(change)).toThrow(`wakeOnLan.${setting}`);
+  });
+
   it("finds the bundled font stylesheets missing from the web folder", () => {
     const shipped = loadSettings(SETTINGS_FILE);
     // One bundled font of its own, so the test holds even if the shipped list bundles none.
@@ -99,10 +181,27 @@ describe("settings", () => {
     expect(missingFontFiles(settings, webDir)).toEqual([]);
   });
 
-  it.each([
-    ["a minimum above the default", (raw: Raw) => (raw.terminal.fontSizeMin = raw.terminal.fontSize + 1)],
-    ["a maximum below the default", (raw: Raw) => (raw.terminal.fontSizeMax = raw.terminal.fontSize - 1)],
-  ])("refuses %s", (_name, change) => {
-    expect(() => loadEdited(change)).toThrow("terminal.fontSize");
+  describe.each(FIXED_RANGES.map((range) => [range.path, range] as const))("%s", (_path, range) => {
+    const set = (raw: Raw, dotted: string, value: number): void => {
+      const keys = dotted.split(".");
+      const last = keys.pop() as string;
+      let node = raw;
+      for (const key of keys) node = node[key];
+      node[last] = value;
+    };
+    const defaultOf = (raw: Raw): number => valueAt(raw, range.path) as number;
+
+    it("has its default within its limits in the shipped file", () => {
+      const shipped = loadSettings(SETTINGS_FILE);
+      expect(valueAt(shipped, range.min) as number).toBeLessThanOrEqual(defaultOf(shipped));
+      expect(defaultOf(shipped)).toBeLessThanOrEqual(valueAt(shipped, range.max) as number);
+    });
+
+    it.each([
+      ["a minimum above the default", (raw: Raw) => set(raw, range.min, defaultOf(raw) + 1)],
+      ["a maximum below the default", (raw: Raw) => set(raw, range.max, defaultOf(raw) - 1)],
+    ])("refuses %s", (_name, change) => {
+      expect(() => loadEdited(change)).toThrow(range.path);
+    });
   });
 });

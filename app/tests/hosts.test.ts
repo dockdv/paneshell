@@ -7,7 +7,7 @@ import { HttpError } from "../server/errors.js";
 import { HostStore } from "../server/hosts.js";
 import { SecretBox } from "../server/secret-box.js";
 import { UserService } from "../server/users.js";
-import { memoryDb, settings, validPassword } from "./helpers.js";
+import { allowingKey, keyMethod, memoryDb, refusedKey, settings, usableSecret, validPassword } from "./helpers.js";
 
 const SECRET_MARK = "-secret-value";
 
@@ -50,7 +50,7 @@ describe("HostStore", () => {
     alice = (await users.create("alice", validPassword(), true)).id;
     bob = (await users.create("bob", validPassword(), false)).id;
     box = new SecretBox(crypto.randomBytes(32));
-    credentials = new CredentialStore(db, box);
+    credentials = new CredentialStore(db, box, settings);
     store = new HostStore(db, box, settings, credentials);
   });
 
@@ -73,6 +73,7 @@ describe("HostStore", () => {
     const host = store.create(alice, hostInput());
     expect(store.list(bob)).toEqual([]);
     expect(() => store.connection(bob, host.id)).toThrow(HttpError);
+    expect(() => store.get(bob, host.id)).toThrow(HttpError);
     expect(() => store.update(bob, host.id, hostInput())).toThrow(HttpError);
     expect(() => store.delete(bob, host.id)).toThrow(HttpError);
   });
@@ -113,6 +114,45 @@ describe("HostStore", () => {
     expect(store.create(alice, hostInput({ address: "10.0.0.6", copyFrom: source.id })).hostKey).toBeNull();
     const otherPort = settings.ssh.defaultPort + 1;
     expect(store.create(alice, hostInput({ port: otherPort, copyFrom: source.id })).hostKey).toBeNull();
+  });
+
+  describe("MAC addresses", () => {
+    const MAC = "0a:1b:2c:3d:4e:5f";
+
+    it("keeps one in one form, and none for a blank one", () => {
+      expect(store.create(alice, hostInput({ mac: "0A-1B-2C-3D-4E-5F" })).mac).toBe(MAC);
+      expect(store.create(alice, hostInput({ mac: " " })).mac).toBeNull();
+      expect(store.create(alice, hostInput()).mac).toBeNull();
+    });
+
+    it("refuses one that isn't a MAC address, saving nothing", () => {
+      expect(() => store.create(alice, hostInput({ mac: "0a:1b:2c" }))).toThrow(HttpError);
+      expect(store.list(alice)).toEqual([]);
+    });
+
+    it("keeps it through an update that leaves it out, and drops it when it is blank", () => {
+      const host = store.create(alice, hostInput({ mac: MAC }));
+      expect(store.update(alice, host.id, hostInput({ name: "renamed" })).mac).toBe(MAC);
+      expect(store.update(alice, host.id, hostInput({ mac: "" })).mac).toBeNull();
+    });
+
+    it("copies it to a copy that leaves it out", () => {
+      const source = store.create(alice, hostInput({ mac: MAC }));
+      expect(store.create(alice, hostInput({ name: "copy", copyFrom: source.id })).mac).toBe(MAC);
+    });
+
+    it("saves one on its own, in one form, keeping the rest of the host", () => {
+      const host = store.create(alice, hostInput());
+      expect(store.setMac(alice, host.id, "0A-1B-2C-3D-4E-5F")).toEqual({ ...host, mac: MAC });
+      expect(store.setMac(alice, host.id, "").mac).toBeNull();
+    });
+
+    it("saves none that isn't a MAC address, and none on another user's host", () => {
+      const host = store.create(alice, hostInput({ mac: MAC }));
+      expect(() => store.setMac(alice, host.id, "0a:1b")).toThrow(HttpError);
+      expect(() => store.setMac(bob, host.id, "0a:1b:2c:3d:4e:60")).toThrow(HttpError);
+      expect(store.get(alice, host.id).mac).toBe(MAC);
+    });
   });
 
   it("refuses to copy another user's host", () => {
@@ -200,6 +240,35 @@ describe("HostStore", () => {
     expect(() => store.create(alice, hostInput({ port: "abc" }))).toThrow(HttpError);
     expect(() => store.create(alice, hostInput({ name: " " }))).toThrow(HttpError);
     expect(() => store.create(alice, hostInput({ address: "a b" }))).toThrow(HttpError);
+  });
+
+  describe("its own key", () => {
+    it("of a type that may not sign in is refused, on add and on edit", async () => {
+      const keyed = keyMethod();
+      const refused = refusedKey();
+      if (!keyed || refused === null) return;
+      const { method: withKey, keyName } = keyed;
+      const good = await usableSecret(withKey, "good");
+      const bad = { ...good, [keyName]: refused };
+      expect(() => store.create(alice, hostInput({ authType: withKey.type, secret: bad }))).toThrow(HttpError);
+      const host = store.create(alice, hostInput({ authType: withKey.type, secret: good }));
+      expect(() => store.update(alice, host.id, hostInput({ authType: withKey.type, secret: bad }))).toThrow(HttpError);
+      expect(store.connection(alice, host.id).secret).toEqual(good);
+      expect(store.list(alice)).toHaveLength(1);
+    });
+
+    it("saved earlier, of another type, is kept while the form leaves it empty", async () => {
+      const keyed = keyMethod();
+      const refused = refusedKey();
+      if (!keyed || refused === null) return;
+      const { method: withKey, keyName } = keyed;
+      const lenient = new HostStore(db, box, allowingKey(refused), credentials);
+      const old = { ...(await usableSecret(withKey, "old")), [keyName]: refused };
+      const host = lenient.create(alice, hostInput({ authType: withKey.type, secret: old }));
+      const empty = Object.fromEntries(withKey.fields.map((field) => [field.name, ""]));
+      store.update(alice, host.id, hostInput({ name: "renamed", authType: withKey.type, secret: empty }));
+      expect(store.connection(alice, host.id).secret).toEqual(old);
+    });
   });
 
   describe("with a credential", () => {

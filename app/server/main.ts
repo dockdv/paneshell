@@ -48,7 +48,7 @@ const users = new UserService(db, settings.terminal);
 const serverSettings = new ServerSettings(db, settings);
 const sessions = new SessionStore(db, serverSettings);
 const box = SecretBox.load(dataDir, process.env.SECRET_KEY);
-const credentials = new CredentialStore(db, box);
+const credentials = new CredentialStore(db, box, settings);
 const hosts = new HostStore(db, box, settings, credentials);
 const hostTransfer = new HostTransfer(db, hosts, credentials, settings);
 const panes = new PaneRegistry(() => serverSettings.value("panes.detachedHours") * MS_PER_HOUR);
@@ -72,6 +72,10 @@ const app = createApp({
 
 const tls = chooseTls(process.env, dataDir, settings);
 const server = tls ? https.createServer(tls.load(), app) : http.createServer(app);
+// Off: Node's limit on receiving a whole request is one for every route, and
+// would cut off a long upload. The app sets its own limits, route by route.
+// Node's separate limit on receiving the headers stays.
+server.requestTimeout = 0;
 attachPaneSockets(server, { settings, serverSettings, sessions, hosts, panes });
 
 if (tls && server instanceof https.Server) {

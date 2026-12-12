@@ -12,10 +12,11 @@ COPY . .
 RUN npm run build && npm prune --omit=dev
 
 # Runtime stage: only what the server needs. openssl makes the self-signed
-# HTTPS certificate used when no certificate files are given.
+# HTTPS certificate used when no certificate files are given. ping tells
+# whether a host is awake, in the wake window.
 FROM node:22-bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends openssl \
+ && apt-get install -y --no-install-recommends openssl iputils-ping \
  && rm -rf /var/lib/apt/lists/*
 # The release version, shown next to the app's name.
 ARG APP_VERSION=""

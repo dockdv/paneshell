@@ -96,6 +96,14 @@ export const UPGRADES: readonly Upgrade[] = [
   (db) => {
     db.exec("CREATE TABLE server_settings (path TEXT PRIMARY KEY, value INTEGER NOT NULL)");
   },
+  // Until when a sign-in may show saved secrets without asking for the password. Empty means it must ask.
+  (db) => {
+    db.exec("ALTER TABLE sessions ADD COLUMN confirmed_until INTEGER");
+  },
+  // The MAC address that wakes a host. Empty means none was given.
+  (db) => {
+    db.exec("ALTER TABLE hosts ADD COLUMN mac TEXT");
+  },
 ];
 
 /** Opens (and if needed creates) the database. ":memory:" gives a throwaway one. */

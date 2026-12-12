@@ -1,8 +1,10 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
+import { api } from "./api";
+import { endClosedPanes, endSession } from "./closed-panes";
 import { field, formatBytes, h, messageOf, showDialog } from "./dom";
 import { chosenFont, loadFont } from "./terminal-settings";
-import type { FileEntry, HostView, Me, PaneKind, PaneState, SecretPrompt } from "./types";
+import type { FileEntry, FoundMac, HostView, Me, PaneKind, PaneState, SecretPrompt } from "./types";
 
 type Message = Record<string, unknown>;
 
@@ -17,6 +19,12 @@ const ALT_ARROWS: Record<string, string> = IS_MAC
   ? { ArrowLeft: "\x1bb", ArrowRight: "\x1bf" }
   : { ArrowLeft: "\x1b[1;5D", ArrowRight: "\x1b[1;5C", ArrowUp: "\x1b[1;5A", ArrowDown: "\x1b[1;5B" };
 
+// What a program may leave on in a terminal when its connection is lost: the
+// alternate screen, the modes a soft reset clears, bracketed paste, and each
+// kind of mouse report.
+const LEAVE_ALTERNATE_SCREEN = "\x1b[?1049l";
+const RESET_MODES = "\x1b[!p\x1b[?2004l\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1016l";
+
 /** What a pane asks of the workspace that holds it. */
 export interface PaneOwner {
   split(pane: Pane, direction: "row" | "column"): void;
@@ -24,6 +32,8 @@ export interface PaneOwner {
   focus(pane: Pane): void;
   /** Something the layout saves changed, such as the pane's session or folder. */
   changed(pane: Pane): void;
+  /** A pane saved a change to a host. The host list and the panes get the hosts again. */
+  hostsEdited(): void;
 }
 
 /**
@@ -73,6 +83,14 @@ export abstract class Pane {
     this.detailEl.textContent = text;
   }
 
+  /** Puts a button of the kind's own in the title bar, before the split and close buttons. */
+  protected addToBar(button: HTMLElement): void {
+    this.detailEl.after(button);
+  }
+
+  /** The user's hosts, as just loaded. A pane showing one of them takes it as it is now. */
+  hostsChanged(_hosts: HostView[]): void {}
+
   dispose(): void {}
 
   setFocused(focused: boolean): void {
@@ -116,20 +134,84 @@ export class EmptyPane extends Pane {
 abstract class ConnectedPane extends Pane {
   abstract readonly kind: PaneKind;
   protected paneId: string | null = null;
+  /** The server's number for this page's hold on the session; null until it has one. */
+  private attachment: number | null = null;
   private socket: WebSocket | null = null;
   private readonly status = h("div", { class: "pane-status" });
   /** Whether the status shows a button that connects again. */
   private canReconnect = false;
+  /** Asks the host for its MAC address. Shown while connected; its colour tells whether the host has one saved. */
+  private readonly macButton = h("button", { class: "icon mac", hidden: true, onclick: () => void this.fetchMac() }, "MAC");
 
   /** saved is the pane's state from the last layout, when it comes back after the page went away. */
   constructor(
     owner: PaneOwner,
-    protected readonly target: HostView,
+    protected target: HostView,
     protected readonly me: Me,
     saved: PaneState | null = null,
   ) {
     super(owner);
     this.paneId = typeof saved?.paneId === "string" ? saved.paneId : null;
+    this.addToBar(this.macButton);
+    this.paintMac();
+  }
+
+  hostsChanged(hosts: HostView[]): void {
+    const host = hosts.find((candidate) => candidate.id === this.target.id);
+    if (!host) return;
+    this.target = host;
+    this.paintMac();
+  }
+
+  /** Orange while the host has no MAC address saved, green once it has. */
+  private paintMac(): void {
+    const saved = this.target.mac;
+    this.macButton.classList.toggle("saved", saved !== null);
+    this.macButton.classList.toggle("missing", saved === null);
+    this.macButton.title =
+      saved === null ? "Fetch the MAC address. None is saved yet." : `Fetch the MAC address. Saved: ${saved}`;
+  }
+
+  /** Asks the host, over this pane's connection, for the MAC address of the card it is reached on. */
+  private async fetchMac(): Promise<void> {
+    if (!this.paneId || this.macButton.disabled) return;
+    this.macButton.disabled = true;
+    try {
+      this.offerMac(await api<FoundMac>("GET", `/api/panes/${this.paneId}/mac`));
+    } catch (error) {
+      showDialog({
+        title: `MAC address of ${this.target.name}`,
+        content: h("p", { class: "mac-error" }, messageOf(error)),
+        submitLabel: "Try again",
+        // Asks again once this dialog has closed.
+        onSubmit: async () => {
+          setTimeout(() => void this.fetchMac());
+        },
+      });
+    } finally {
+      this.macButton.disabled = false;
+    }
+  }
+
+  /** Shows the MAC address the host gave, next to the saved one, and saves it on request. */
+  private offerMac(found: FoundMac): void {
+    const saved = this.target.mac;
+    const row = (label: string, value: string): Node[] => [h("dt", {}, label), h("dd", {}, value)];
+    showDialog({
+      title: `MAC address of ${this.target.name}`,
+      content: h(
+        "dl",
+        { class: "mac-found" },
+        ...row("MAC address", found.mac),
+        ...row("Network card", `${found.card} (${found.lookup})`),
+        ...row("IP address", found.address),
+        ...row("Saved now", saved === null ? "None" : saved === found.mac ? "The same" : saved),
+      ),
+      onSubmit: async () => {
+        await api("PUT", `/api/hosts/${this.target.id}/mac`, { mac: found.mac });
+        this.owner.hostsEdited();
+      },
+    });
   }
 
   get state(): PaneState {
@@ -142,16 +224,24 @@ abstract class ConnectedPane extends Pane {
     this.connect();
   }
 
-  /** Closing a pane ends its session. A page that only goes away leaves it running. */
+  /**
+   * Closing a pane ends its session. A page that only goes away leaves it
+   * running. The socket may be down, or lost without the browser knowing
+   * yet, so the session is also ended over HTTP, which is tried until it
+   * works. The message still covers a pane that hasn't learned its id.
+   */
   dispose(): void {
     this.send({ type: "close" });
     const socket = this.socket;
     this.socket = null;
     socket?.close();
+    if (this.paneId) endSession(this.me.user.id, this.paneId, this.attachment);
   }
 
   /** Extra fields for the open and attach messages. */
   protected abstract openParams(): Message;
+  /** Called before a new session is opened, also in place of one that ended. */
+  protected onOpening(): void {}
   /** resumed is true when the pane attached to a session that was already running. */
   protected abstract onReady(resumed: boolean): void;
   /** Shows a message that doesn't end the pane. */
@@ -175,6 +265,7 @@ abstract class ConnectedPane extends Pane {
     socket.binaryType = "arraybuffer";
     this.socket = socket;
     this.setDetail("");
+    this.macButton.hidden = true;
     this.showStatus(`Connecting to ${this.target.name}…`);
 
     // A pane that had a session attaches to it again; the server says when it is gone.
@@ -191,6 +282,7 @@ abstract class ConnectedPane extends Pane {
       if (this.socket !== socket) return;
       this.socket = null;
       this.setDetail("");
+      this.macButton.hidden = true;
       this.onClosed();
       if (!this.canReconnect) this.showStatus("Disconnected", "Reconnect");
     };
@@ -206,19 +298,26 @@ abstract class ConnectedPane extends Pane {
         break;
       case "ready":
         this.paneId = String(message.paneId);
+        this.attachment = Number(message.attachment);
         this.setDetail(this.target.address);
+        this.macButton.hidden = false;
         this.hideStatus();
         this.onReady(message.resumed === true);
         this.owner.changed(this);
+        // The server can be reached, perhaps again.
+        void endClosedPanes(this.me.user.id);
         break;
       case "gone":
+        this.macButton.hidden = true;
         this.paneId = null;
+        this.attachment = null;
         this.owner.changed(this);
         this.open();
         break;
       case "closed":
         // Taken back, the session moves here again; otherwise a reconnect finds it gone and opens a new one.
         this.setDetail("");
+        this.macButton.hidden = true;
         this.showStatus(String(message.reason), message.elsewhere === true ? "Take back" : "Reconnect");
         break;
       case "error":
@@ -312,6 +411,7 @@ abstract class ConnectedPane extends Pane {
   }
 
   private open(): void {
+    this.onOpening();
     this.send({ type: "open", kind: this.kind, hostId: this.target.id, ...this.openParams() });
   }
 
@@ -350,6 +450,8 @@ export class TerminalPane extends ConnectedPane {
   private readonly observer = new ResizeObserver(() => this.refit());
   /** Takes the keys while a sign-in prompt is read, before the shell exists. */
   private reader: ((data: string) => void) | null = null;
+  /** Ends the prompt being read without an answer, as when the connection is lost. */
+  private dropRead: (() => void) | null = null;
   private disposed = false;
 
   constructor(owner: PaneOwner, target: HostView, me: Me, saved: PaneState | null = null) {
@@ -440,6 +542,17 @@ export class TerminalPane extends ConnectedPane {
   }
 
   /**
+   * The last session may have ended with a full-screen program open. Its
+   * modes are cleared, so the new one starts as a plain terminal. The text
+   * and scrollback stay. Leaving the alternate screen also moves the
+   * cursor, so that is only done from there.
+   */
+  protected onOpening(): void {
+    if (this.term.buffer.active.type === "alternate") this.term.write(LEAVE_ALTERNATE_SCREEN);
+    this.term.write(RESET_MODES);
+  }
+
+  /**
    * The shell exists now. It is told the size again, since the server drops
    * a resize sent before the shell starts, such as a refit when a font
    * finished loading during sign-in. An attached session sends its screen
@@ -459,8 +572,9 @@ export class TerminalPane extends ConnectedPane {
     this.term.write(`\r\n\x1b[31m${text}\x1b[0m\r\n`);
   }
 
+  /** A prompt being read has nobody to answer it any more. */
   protected onClosed(): void {
-    this.reader = null;
+    this.dropRead?.();
   }
 
   /** Asks each prompt in the terminal, the way ssh does. */
@@ -476,18 +590,24 @@ export class TerminalPane extends ConnectedPane {
 
   /**
    * Reads one typed line. Hidden input shows nothing, as in ssh. Enter
-   * sends, Backspace deletes, Ctrl+C cancels and resolves null.
+   * sends, Backspace deletes, Ctrl+C cancels and resolves null. A lost
+   * connection also resolves null, through dropRead.
    */
   private readLine(prompt: string, echo: boolean): Promise<string | null> {
     this.term.write(prompt.replace(/\r?\n/g, "\r\n"));
     this.term.focus();
     return new Promise((resolve) => {
       let line = "";
-      const done = (value: string | null): void => {
+      const settle = (value: string | null): void => {
         this.reader = null;
-        this.term.write(value === null ? "^C\r\n" : "\r\n");
+        this.dropRead = null;
         resolve(value);
       };
+      const done = (value: string | null): void => {
+        this.term.write(value === null ? "^C\r\n" : "\r\n");
+        settle(value);
+      };
+      this.dropRead = () => settle(null);
       this.reader = (data) => {
         // Arrow keys and other escape sequences have no meaning here.
         if (data.startsWith("\x1b")) return;
@@ -761,6 +881,8 @@ export class FilesPane extends ConnectedPane {
   private async uploadPicked(): Promise<void> {
     const files = [...(this.picker.files ?? [])];
     this.picker.value = "";
+    // The user may open another folder while the files upload.
+    const folder = this.cwd;
     const problems: string[] = [];
     for (const file of files) {
       if (file.size > this.me.maxUploadBytes) {
@@ -768,14 +890,19 @@ export class FilesPane extends ConnectedPane {
         continue;
       }
       this.notice(`Uploading ${file.name}…`);
-      const response = await fetch(this.transferUrl("upload", joinPath(this.cwd, file.name)), {
-        method: "POST",
-        headers: { "Content-Type": "application/octet-stream" },
-        body: file,
-      });
-      if (!response.ok) {
-        const data = (await response.json().catch(() => ({}))) as { error?: string };
-        problems.push(`${file.name}: ${data.error ?? response.statusText}`);
+      try {
+        const response = await fetch(this.transferUrl("upload", joinPath(folder, file.name)), {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: file,
+        });
+        if (!response.ok) {
+          const data = (await response.json().catch(() => ({}))) as { error?: string };
+          problems.push(`${file.name}: ${data.error ?? response.statusText}`);
+        }
+      } catch (error) {
+        // The connection was lost. The next file may still make it.
+        problems.push(`${file.name}: ${messageOf(error)}`);
       }
     }
     await this.go(this.cwd);

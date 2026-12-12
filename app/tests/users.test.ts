@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import crypto from "node:crypto";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpError } from "../server/errors.js";
 import { UserService } from "../server/users.js";
 import { memoryDb, settings, validPassword } from "./helpers.js";
@@ -41,19 +42,51 @@ describe("UserService", () => {
     expect(await users.authenticate("nobody", validPassword())).toBeNull();
   });
 
+  it("checks a password as much for an unknown username as for a known one", async () => {
+    await users.create("bob", validPassword(), false);
+    // The first unknown username also makes the stand-in hash.
+    await users.authenticate("nobody", validPassword());
+    const scrypt = vi.spyOn(crypto, "scrypt");
+    try {
+      await users.authenticate("bob", `${validPassword()}x`);
+      const known = scrypt.mock.calls.length;
+      await users.authenticate("nobody", validPassword());
+      expect(known).toBeGreaterThan(0);
+      expect(scrypt.mock.calls.length - known).toBe(known);
+    } finally {
+      scrypt.mockRestore();
+    }
+  });
+
   it("treats usernames without regard to case", async () => {
     await users.create("Bob", validPassword(), false);
     await expect(users.create("bob", validPassword(), false)).rejects.toThrow(HttpError);
     expect(await users.authenticate("BOB", validPassword())).not.toBeNull();
   });
 
+  it("confirms only the user's own password", async () => {
+    const bob = await users.create("bob", validPassword(), false);
+    const carol = await users.create("carol", `${validPassword()}2`, false);
+    expect(await users.confirmPassword(bob.id, validPassword())).toBe(true);
+    expect(await users.confirmPassword(bob.id, `${validPassword()}2`)).toBe(false);
+    expect(await users.confirmPassword(carol.id, validPassword())).toBe(false);
+    expect(await users.confirmPassword(bob.id, "")).toBe(false);
+  });
+
   it("changes a password only when the current one is right", async () => {
     const bob = await users.create("bob", validPassword(), false);
     const next = `${validPassword()}2`;
-    await expect(users.changeOwnPassword(bob.id, "wrong", next)).rejects.toThrow(HttpError);
-    await users.changeOwnPassword(bob.id, validPassword(), next);
+    expect(await users.changeOwnPassword(bob.id, "wrong", next)).toBe(false);
+    expect(await users.authenticate("bob", validPassword())).not.toBeNull();
+    expect(await users.changeOwnPassword(bob.id, validPassword(), next)).toBe(true);
     expect(await users.authenticate("bob", next)).not.toBeNull();
     expect(await users.authenticate("bob", validPassword())).toBeNull();
+  });
+
+  it("refuses an empty new password, even with the right current one", async () => {
+    const bob = await users.create("bob", validPassword(), false);
+    await expect(users.changeOwnPassword(bob.id, validPassword(), "")).rejects.toThrow(HttpError);
+    expect(await users.authenticate("bob", validPassword())).not.toBeNull();
   });
 
   it("keeps at least one admin", async () => {

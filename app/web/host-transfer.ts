@@ -1,4 +1,5 @@
 import { api } from "./api";
+import { withPassword } from "./confirm-password";
 import { field, h, submitForm } from "./dom";
 
 /** What an import did, as the server reports it. */
@@ -33,7 +34,11 @@ function exportForm(): HTMLFormElement {
     submitLabel: "Export",
     onSubmit: async () => {
       if (passphrase.value !== again.value) throw new Error("The passphrases don't match");
-      const file = await api("POST", "/api/hosts/export", { passphrase: passphrase.value });
+      // The file carries every saved secret, so the server may ask for the account password.
+      const file = await withPassword("Export", (password) =>
+        api("POST", "/api/hosts/export", { passphrase: passphrase.value, password }),
+      );
+      if (file === null) return;
       const day = new Date().toISOString().slice(0, 10);
       download(`paneshell-hosts-${day}.json`, JSON.stringify(file, null, 2));
       passphrase.value = "";

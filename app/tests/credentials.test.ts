@@ -7,7 +7,7 @@ import { HttpError } from "../server/errors.js";
 import { HostStore } from "../server/hosts.js";
 import { SecretBox } from "../server/secret-box.js";
 import { UserService } from "../server/users.js";
-import { memoryDb, settings, validPassword } from "./helpers.js";
+import { allowingKey, keyMethod, memoryDb, refusedKey, settings, usableSecret, validPassword } from "./helpers.js";
 
 const SECRET_MARK = "-secret-value";
 
@@ -31,6 +31,7 @@ describe("CredentialStore", () => {
   let users: UserService;
   let credentials: CredentialStore;
   let hosts: HostStore;
+  let box: SecretBox;
   let alice: number;
   let bob: number;
 
@@ -39,8 +40,8 @@ describe("CredentialStore", () => {
     users = new UserService(db, settings.terminal);
     alice = (await users.create("alice", validPassword(), true)).id;
     bob = (await users.create("bob", validPassword(), false)).id;
-    const box = new SecretBox(crypto.randomBytes(32));
-    credentials = new CredentialStore(db, box);
+    box = new SecretBox(crypto.randomBytes(32));
+    credentials = new CredentialStore(db, box, settings);
     hosts = new HostStore(db, box, settings, credentials);
   });
 
@@ -77,13 +78,44 @@ describe("CredentialStore", () => {
     expect(credentials.signIn(alice, saved.id).secret).toEqual(secretOf(method, "first"));
   });
 
-  it("needs a new secret when the method changes", () => {
+  it("needs a new secret when the method changes", async () => {
     const other = AUTH_METHODS.find((candidate) => candidate !== method && candidate.fields.length > 0);
     if (!other) return;
     const saved = credentials.create(alice, credentialInput());
-    credentials.update(alice, saved.id, { name: "deploy", authType: other.type, secret: secretOf(other, "other") });
+    credentials.update(alice, saved.id, { name: "deploy", authType: other.type, secret: await usableSecret(other, "other") });
     expect(credentials.signIn(alice, saved.id).method.type).toBe(other.type);
     expect(() => credentials.update(alice, saved.id, credentialInput({ secret: {} }))).toThrow(HttpError);
+  });
+
+  describe("a key", () => {
+    it("of a type that may not sign in is refused, on add and on edit", async () => {
+      const keyed = keyMethod();
+      const refused = refusedKey();
+      if (!keyed || refused === null) return;
+      const { method: withKey, keyName } = keyed;
+      const good = await usableSecret(withKey, "good");
+      const bad = { ...good, [keyName]: refused };
+      expect(() => credentials.create(alice, { name: "bad", authType: withKey.type, secret: bad })).toThrow(HttpError);
+      const saved = credentials.create(alice, { name: "good", authType: withKey.type, secret: good });
+      expect(() =>
+        credentials.update(alice, saved.id, { name: "good", authType: withKey.type, secret: bad }),
+      ).toThrow(HttpError);
+      expect(credentials.signIn(alice, saved.id).secret).toEqual(good);
+      expect(credentials.list(alice).map((credential) => credential.name)).toEqual(["good"]);
+    });
+
+    it("saved earlier, of another type, is kept while the form leaves it empty", async () => {
+      const keyed = keyMethod();
+      const refused = refusedKey();
+      if (!keyed || refused === null) return;
+      const { method: withKey, keyName } = keyed;
+      const lenient = new CredentialStore(db, box, allowingKey(refused));
+      const old = { ...(await usableSecret(withKey, "old")), [keyName]: refused };
+      const saved = lenient.create(alice, { name: "old", authType: withKey.type, secret: old });
+      const empty = Object.fromEntries(withKey.fields.map((field) => [field.name, ""]));
+      credentials.update(alice, saved.id, { name: "renamed", authType: withKey.type, secret: empty });
+      expect(credentials.signIn(alice, saved.id).secret).toEqual(old);
+    });
   });
 
   it("keeps credentials private to their owner", () => {

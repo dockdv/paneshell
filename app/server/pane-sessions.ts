@@ -1,12 +1,13 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
-import { pipeline } from "node:stream/promises";
+import { finished, pipeline } from "node:stream/promises";
 import serialize from "@xterm/addon-serialize";
 import headless from "@xterm/headless";
 import type { Request, Response } from "express";
 import type { ClientChannel, SFTPWrapper } from "ssh2";
 import { HttpError } from "./errors.js";
-import type { SshClient } from "./ssh-connect.js";
+import { connectedAddress, type SshClient } from "./ssh-connect.js";
+import { CANT_REACH, findMac, type FoundMac, type MacLookupSettings } from "./wake-on-lan.js";
 
 // Both packages are CommonJS, so Node gives them to ESM as one default export.
 const { Terminal: ScreenTerminal } = headless;
@@ -22,13 +23,20 @@ export type Message = Record<string, unknown>;
 /** Where a pane session sends its output: the pane's WebSocket. */
 export interface PaneOutput {
   json(message: object): void;
-  binary(data: Buffer): void;
+  /** sent is called once the data has gone out, or can't. */
+  binary(data: Buffer, sent: () => void): void;
   /**
    * Ends the page's pane with a reason the user sees. elsewhere says another
    * page took the session over, so the page may offer to take it back.
    * Safe to call more than once.
    */
   end(reason: string, elsewhere?: boolean): void;
+}
+
+/** A terminal's size, in columns and rows. */
+export interface TerminalSize {
+  cols: number;
+  rows: number;
 }
 
 /** A detached session's wait: when it detached, and the timer for the current step. */
@@ -125,6 +133,7 @@ export abstract class PaneSession {
   abstract readonly kind: string;
   private out: PaneOutput | null;
   private ended = false;
+  private attachments = 0;
 
   constructor(
     readonly userId: number,
@@ -142,6 +151,11 @@ export abstract class PaneSession {
 
   abstract handle(message: Message): Promise<void>;
 
+  /** Tells the pages that had the session apart: a new number each time one attaches. */
+  get attachment(): number {
+    return this.attachments;
+  }
+
   /**
    * Moves the session to another page. The page it had hears that the
    * session was opened elsewhere. The new page is set first, so the old
@@ -150,6 +164,7 @@ export abstract class PaneSession {
   attach(out: PaneOutput): void {
     const previous = this.out;
     this.out = out;
+    this.attachments += 1;
     this.registry.attached(this);
     if (previous && previous !== out) previous.end("Opened elsewhere", true);
   }
@@ -169,6 +184,17 @@ export abstract class PaneSession {
 
   /** Takes changed settings that the kind uses while it runs. */
   refresh(): void {}
+
+  /**
+   * Ends the session for a page that closed its pane, unless another page
+   * took it over since. The closed pane's socket may have been lost without
+   * the server hearing, so it can still count as attached. attachment is
+   * null for a pane that never got to attach: then no page may be attached.
+   */
+  closeFrom(attachment: number | null): void {
+    const closable = attachment === null ? this.out === null : attachment === this.attachments;
+    if (closable) this.end("Closed");
+  }
 
   /** Ends the session and its connection, telling the page why. Safe to call more than once. */
   end(reason: string): void {
@@ -192,6 +218,44 @@ export abstract class PaneSession {
     throw new HttpError(400, "That pane has no files");
   }
 
+  /**
+   * Asks the host, over this connection, for the MAC address of the
+   * network card the connection reached. Every kind of pane has a
+   * connection to ask over.
+   */
+  async findMac(settings: MacLookupSettings): Promise<FoundMac> {
+    const address = connectedAddress(this.client);
+    if (!address) throw new HttpError(CANT_REACH, "Can't tell which IP address this connection reached");
+    return findMac(address, (command, timeoutMs) => this.runOnHost(command, timeoutMs), settings);
+  }
+
+  /**
+   * Runs a command on the host in a channel of its own, so the pane shows
+   * none of it. Gives what it printed, or null when it runs past
+   * timeoutMs. What it writes to stderr is let go.
+   */
+  private runOnHost(command: string, timeoutMs: number): Promise<string | null> {
+    return new Promise((resolve, reject) => {
+      this.client.exec(command, (error, channel) => {
+        if (error) {
+          reject(new HttpError(CANT_REACH, `The host refused to run the MAC lookup: ${error.message}`));
+          return;
+        }
+        const chunks: Buffer[] = [];
+        const timer = setTimeout(() => {
+          resolve(null);
+          channel.close();
+        }, timeoutMs);
+        channel.on("data", (data: Buffer) => chunks.push(data));
+        channel.stderr.resume();
+        channel.on("close", () => {
+          clearTimeout(timer);
+          resolve(Buffer.concat(chunks).toString("utf8"));
+        });
+      });
+    });
+  }
+
   /** Frees what the kind holds beyond the connection, once the session has ended. */
   protected released(): void {}
 
@@ -199,8 +263,10 @@ export abstract class PaneSession {
     this.out?.json(message);
   }
 
-  protected binary(data: Buffer): void {
-    this.out?.binary(data);
+  /** sent is called once the data has gone out, at once when no page is attached. */
+  protected binary(data: Buffer, sent: () => void): void {
+    if (this.out) this.out.binary(data, sent);
+    else sent();
   }
 }
 
@@ -208,6 +274,11 @@ export abstract class PaneSession {
  * A shell. Its output also runs through a terminal kept on the server, so
  * a page that attaches later gets the screen and scrollback as they are,
  * full-screen programs included.
+ *
+ * Output can come faster than it is parsed and sent on. Then the shell is
+ * paused, so that neither the page nor the server's terminal falls far
+ * behind: the waiting output would fill the memory, and xterm.js throws
+ * when too much waits.
  */
 export class TerminalSession extends PaneSession {
   readonly kind = "terminal";
@@ -219,21 +290,30 @@ export class TerminalSession extends PaneSession {
    * screen. It goes out after that copy, in order.
    */
   private waiting: Buffer[] | null = null;
+  /** Bytes of output the server's terminal has yet to parse. */
+  private unparsed = 0;
+  /** Bytes of output the attached page has yet to be sent. Each page has its own count. */
+  private unsent = { bytes: 0 };
+  private paused = false;
 
-  /** scrollback gives the scrollback in effect, in lines. */
+  /**
+   * scrollback gives the scrollback in effect, in lines. largest is the
+   * largest size a page may ask for: each line of the server's copy holds
+   * every column, so a size without a limit could take all the memory.
+   */
   constructor(
     userId: number,
     client: SshClient,
     out: PaneOutput,
     registry: PaneRegistry,
     private readonly scrollback: () => number,
+    private readonly largest: TerminalSize,
   ) {
     super(userId, client, out, registry);
   }
 
   async start(open: Message): Promise<void> {
-    const cols = dimension(open.cols);
-    const rows = dimension(open.rows);
+    const { cols, rows } = this.size(open);
     const stream = await new Promise<ClientChannel>((resolve, reject) => {
       this.client.shell({ term: "xterm-256color", cols, rows }, (error, channel) =>
         error ? reject(error) : resolve(channel),
@@ -259,6 +339,19 @@ export class TerminalSession extends PaneSession {
     }
   }
 
+  /** What the old page has yet to be sent no longer holds the shell up. */
+  attach(out: PaneOutput): void {
+    this.unsent = { bytes: 0 };
+    super.attach(out);
+    this.pace();
+  }
+
+  detach(out: PaneOutput): void {
+    super.detach(out);
+    this.unsent = { bytes: 0 };
+    this.pace();
+  }
+
   /**
    * Sends the screen as it is, at the page's size when it gives one. The
    * server's terminal parses output a little later than it arrives, so the
@@ -275,8 +368,8 @@ export class TerminalSession extends PaneSession {
       // A later attach has its own copy coming.
       if (this.waiting !== waiting) return;
       this.waiting = null;
-      this.binary(Buffer.from(this.serializer.serialize()));
-      for (const data of waiting) this.binary(data);
+      this.send(Buffer.from(this.serializer.serialize()));
+      for (const data of waiting) this.send(data);
     });
   }
 
@@ -292,17 +385,52 @@ export class TerminalSession extends PaneSession {
   }
 
   private output(data: Buffer): void {
-    this.screen?.write(data);
+    if (this.screen) {
+      this.unparsed += data.length;
+      this.screen.write(data, () => {
+        this.unparsed -= data.length;
+        this.pace();
+      });
+    }
     if (this.waiting) this.waiting.push(data);
-    else this.binary(data);
+    else this.send(data);
+    this.pace();
+  }
+
+  private send(data: Buffer): void {
+    // A page that attaches later starts a new count, which this must not touch.
+    const unsent = this.unsent;
+    unsent.bytes += data.length;
+    this.binary(data, () => {
+      unsent.bytes -= data.length;
+      this.pace();
+    });
+  }
+
+  /** Pauses the shell while more waits than its own stream would buffer. Pausing it makes the host wait. */
+  private pace(): void {
+    const stream = this.stream;
+    if (!stream) return;
+    const behind = Math.max(this.unparsed, this.unsent.bytes) >= stream.readableHighWaterMark;
+    if (behind === this.paused) return;
+    this.paused = behind;
+    if (behind) stream.pause();
+    else stream.resume();
   }
 
   /** Resizes the shell and the server's copy of its screen together. */
   private resize(message: Message): void {
-    const cols = dimension(message.cols);
-    const rows = dimension(message.rows);
+    const { cols, rows } = this.size(message);
     this.stream?.setWindow(rows, cols, 0, 0);
     this.screen?.resize(cols, rows);
+  }
+
+  /** The size a message asks for, cut down to the largest allowed. */
+  private size(message: Message): TerminalSize {
+    return {
+      cols: Math.min(dimension(message.cols), this.largest.cols),
+      rows: Math.min(dimension(message.rows), this.largest.rows),
+    };
   }
 }
 
@@ -395,7 +523,23 @@ export class FilesSession extends PaneSession {
     if (declared > maxBytes) {
       throw new HttpError(413, `Uploads are limited to ${maxBytes} bytes`);
     }
-    await pipeline(req, sftp.createWriteStream(path));
+    const file = sftp.createWriteStream(path);
+    req.once("close", () => {
+      // No reason is given: the page is gone, so nobody could read it. The
+      // destroyed file still ends the wait below, as a premature close.
+      if (!req.complete) file.destroy();
+    });
+    req.pipe(file);
+    try {
+      // Not pipeline: on a failure it drops the connection, so the page
+      // could never hear the reason.
+      await finished(file);
+    } catch (error) {
+      // The browser reads the answer only once the rest of the file is taken.
+      req.unpipe(file);
+      req.resume();
+      throw error;
+    }
   }
 
   private requireSftp(): SFTPWrapper {

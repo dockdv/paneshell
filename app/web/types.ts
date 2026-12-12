@@ -12,6 +12,16 @@ export interface AuthField {
   input: "password" | "textarea";
   required: boolean;
   hint?: string;
+  /** For an optional value, the required field it belongs to. */
+  goesWith?: string;
+  /** For a private key: the field that holds its passphrase. */
+  keyPair?: { passphrase: string };
+}
+
+/** A new key from the server, in the OpenSSH formats. */
+export interface KeyPair {
+  privateKey: string;
+  publicKey: string;
 }
 
 /** One sign-in question from the server. echo is false for secrets. */
@@ -42,6 +52,14 @@ export interface TerminalChoice {
   fontSize: number;
 }
 
+/** What GET /api/panes/:id/mac found: the MAC address, the network card, the lookup that found it, and the IP address asked about. */
+export interface FoundMac {
+  mac: string;
+  card: string;
+  lookup: string;
+  address: string;
+}
+
 /** What GET /api/me returns: the user plus the settings the browser needs. */
 export interface Me {
   user: User;
@@ -49,6 +67,8 @@ export interface Me {
   version: string;
   /** The name to show in the header and the browser tab. */
   title: string;
+  /** The sidebar's default width and the limits a drag keeps to, in CSS pixels. */
+  ui: { sidebarWidth: number; sidebarWidthMin: number; sidebarWidthMax: number };
   /** The tabs and panes saved last time, as the workspace wrote them, or null. */
   layout: unknown;
   /** The user's own font and size, with the fonts and size limits on offer. */
@@ -61,6 +81,10 @@ export interface Me {
   defaultPort: number;
   maxUploadBytes: number;
   authMethods: AuthMethodInfo[];
+  /** The key types a new key may have, by label. The first is the default. */
+  keyTypes: string[];
+  /** How long the wake window waits after one ping before the next. */
+  wakePingIntervalSeconds: number;
 }
 
 /** A setting an admin changes for everyone, as GET /api/server-settings lists it. */
@@ -98,6 +122,8 @@ export interface HostView {
   hostKey: string | null;
   /** The sidebar group; empty for none. */
   group: string;
+  /** The MAC address that wakes the host, as aa:bb:cc:dd:ee:ff; null for none. */
+  mac: string | null;
 }
 
 /** A saved credential, without its secret. */
@@ -115,4 +141,10 @@ export interface FileEntry {
   link: boolean;
   size: number;
   mtime: number;
+}
+
+/** One ping from the wake window: whether the host replied, and in how many milliseconds when known. */
+export interface PingResult {
+  alive: boolean;
+  ms: number | null;
 }

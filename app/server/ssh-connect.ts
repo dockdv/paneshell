@@ -1,12 +1,28 @@
 import crypto from "node:crypto";
+import net from "node:net";
 // ssh2 is CommonJS: its runtime value comes in as the default import.
 import ssh2 from "ssh2";
 import type { Client, ConnectConfig } from "ssh2";
 import type { AskUser } from "./auth-methods.js";
 import type { HostConnection } from "./hosts.js";
 import type { Settings } from "./settings.js";
+import { checkSignInKey } from "./ssh-keys.js";
 
 export type SshClient = Client;
+
+/**
+ * The IP address a connection reached the server on, or null when it
+ * can't be told. ssh2 offers no public way to it, so it is read from the
+ * socket ssh2 keeps in _sock. An IPv4 address written as IPv6 loses that
+ * form, and an IPv6 zone is dropped, since the server names its own
+ * zones.
+ */
+export function connectedAddress(client: SshClient): string | null {
+  const socket = (client as unknown as { _sock?: { remoteAddress?: unknown } })._sock;
+  const address = typeof socket?.remoteAddress === "string" ? socket.remoteAddress : "";
+  const plain = address.replace(/%.*$/, "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "");
+  return net.isIP(plain) ? plain : null;
+}
 
 /** Decides whether to trust a server's host key, given its fingerprint. */
 export type HostKeyCheck = (fingerprint: string) => Promise<boolean>;
@@ -23,6 +39,9 @@ export function hostKeyFingerprint(key: Buffer): string {
  *
  * The connect timeout counts only the time spent waiting for the server.
  * It stops while the user answers a question and starts again after.
+ *
+ * Only the algorithms the settings list may be agreed on, and a key of a
+ * type that may not sign in is refused before connecting.
  */
 export function connectSsh(
   host: HostConnection,
@@ -31,6 +50,7 @@ export function connectSsh(
   ask: AskUser,
 ): Promise<SshClient> {
   return new Promise((resolve, reject) => {
+    checkSignInKey(host, settings.keys.signInTypes);
     const client = new ssh2.Client();
     const timeoutSeconds = settings.ssh.readyTimeoutSeconds;
     let settled = false;
@@ -61,6 +81,8 @@ export function connectSsh(
       username: host.username,
       // Off: ssh2's own timer would also count the time the user takes.
       readyTimeout: 0,
+      // The published types list each name ssh2 knows; ssh2 refuses any other when connecting.
+      algorithms: settings.ssh.algorithms as ConnectConfig["algorithms"],
       keepaliveInterval: settings.ssh.keepaliveIntervalSeconds * 1000,
       keepaliveCountMax: settings.ssh.keepaliveCountMax,
       hostVerifier: (key: Buffer, verify: (valid: boolean) => void) => {

@@ -1,5 +1,3 @@
-// ssh2 is CommonJS: its runtime value comes in as the default import.
-import ssh2 from "ssh2";
 import type {
   AnyAuthMethod,
   AuthenticationType,
@@ -10,6 +8,7 @@ import type {
 } from "ssh2";
 import { HttpError } from "./errors.js";
 import type { SecretBox } from "./secret-box.js";
+import { readKey } from "./ssh-keys.js";
 
 /** One secret a sign-in method needs, described so the browser can draw its input. */
 export interface AuthField {
@@ -19,6 +18,17 @@ export interface AuthField {
   required: boolean;
   /** Shown in an empty input of a new host. */
   hint?: string;
+  /**
+   * For an optional value, the required field it belongs to, such as a
+   * passphrase to its key. Replacing that one drops this one too.
+   */
+  goesWith?: string;
+  /**
+   * For a private key: passphrase names the field that holds its
+   * passphrase. The form offers to generate a key here, and shows the
+   * key's public key.
+   */
+  keyPair?: { passphrase: string };
 }
 
 export type AuthSecret = Record<string, string>;
@@ -95,13 +105,20 @@ const privateKey: AuthMethod = {
   type: "key",
   label: "Private key",
   fields: [
-    { name: "privateKey", label: "Private key", input: "textarea", required: true },
+    {
+      name: "privateKey",
+      label: "Private key",
+      input: "textarea",
+      required: true,
+      keyPair: { passphrase: "passphrase" },
+    },
     {
       name: "passphrase",
       label: "Key passphrase",
       input: "password",
       required: false,
       hint: "Leave empty to type it when connecting",
+      goesWith: "privateKey",
     },
   ],
   apply(config, client, secret, ask) {
@@ -110,11 +127,11 @@ const privateKey: AuthMethod = {
     signInOnce(config, client, async (authsLeft) => {
       if (!authsLeft.includes("publickey")) throw new Error("The server doesn't accept a key");
       let passphrase = secret.passphrase;
-      if (!passphrase && ssh2.utils.parseKey(key) instanceof Error) {
+      if (!passphrase && readKey(key) instanceof Error) {
         const answers = await ask([{ prompt: "Passphrase for the private key: ", echo: false }]);
         passphrase = answers[0] ?? "";
       }
-      if (ssh2.utils.parseKey(key, passphrase) instanceof Error) {
+      if (readKey(key, passphrase) instanceof Error) {
         throw new Error(
           passphrase ? "Wrong passphrase, or not a valid private key" : "Not a valid private key",
         );
@@ -147,10 +164,15 @@ export function cleanSecret(method: AuthMethod, input: unknown): AuthSecret {
   return secret;
 }
 
-/** What a connection signs in with. Stays on the server. */
+/** What a connection signs in with. Stays on the server, but for a value its owner asks to see. */
 export interface SignIn {
   method: AuthMethod;
   secret: AuthSecret;
+}
+
+/** One saved field of a sign-in, for its owner to see. Null when nothing is saved there. */
+export function savedValue({ secret }: SignIn, name: string): string | null {
+  return Object.hasOwn(secret, name) ? secret[name] : null;
 }
 
 /** A sealed secret as stored, with the method it belongs to. */
@@ -160,8 +182,11 @@ export interface SavedSecret {
 }
 
 /**
- * The sealed secret to store for a method. Empty inputs keep the saved
- * secret while the method stays the same; a new method needs its own.
+ * The sealed secret to store for a method. While the method stays the same,
+ * each empty input keeps its saved value, and an input sent as null removes
+ * it; a new method needs its own. A value goes with the required one it
+ * belongs to, such as a passphrase with its key, so it goes when that is
+ * replaced. A save that changes nothing keeps the sealed secret unopened.
  */
 export function storedSecret(
   box: SecretBox,
@@ -169,13 +194,48 @@ export function storedSecret(
   input: unknown,
   saved: SavedSecret | null,
 ): string {
-  if (saved && saved.authType === method.type && !hasValues(input)) return saved.secret;
-  return box.seal(JSON.stringify(cleanSecret(method, input)));
+  const given = filled(input);
+  const removed = removedNames(input);
+  if (saved === null || saved.authType !== method.type) {
+    return box.seal(JSON.stringify(cleanSecret(method, given)));
+  }
+  if (Object.keys(given).length === 0 && removed.length === 0) return saved.secret;
+  const drops = (field: AuthField): boolean =>
+    Object.hasOwn(given, field.name) ||
+    removed.includes(field.name) ||
+    (field.goesWith !== undefined && Object.hasOwn(given, field.goesWith));
+  const keeps = method.fields.filter((field) => !drops(field));
+  const kept = keeps.length > 0 ? keptValues(box, saved.secret, keeps) : {};
+  return box.seal(JSON.stringify(cleanSecret(method, { ...kept, ...given })));
 }
 
-function hasValues(value: unknown): boolean {
-  if (!value || typeof value !== "object") return false;
-  return Object.values(value).some((entry) => typeof entry === "string" && entry !== "");
+/** The saved values of the fields that stay. */
+function keptValues(box: SecretBox, sealed: string, fields: readonly AuthField[]): AuthSecret {
+  let saved: AuthSecret;
+  try {
+    saved = JSON.parse(box.open(sealed)) as AuthSecret;
+  } catch {
+    throw new HttpError(400, "The saved secret can't be read. Enter all of its values again.");
+  }
+  return Object.fromEntries(
+    fields.filter((field) => Object.hasOwn(saved, field.name)).map((field) => [field.name, saved[field.name]]),
+  );
+}
+
+/** The inputs that hold something. */
+function filled(input: unknown): AuthSecret {
+  if (!input || typeof input !== "object") return {};
+  return Object.fromEntries(
+    Object.entries(input).filter(([, value]) => typeof value === "string" && value !== ""),
+  );
+}
+
+/** The inputs sent as null: saved values to remove. */
+function removedNames(input: unknown): string[] {
+  if (!input || typeof input !== "object") return [];
+  return Object.entries(input)
+    .filter(([, value]) => value === null)
+    .map(([name]) => name);
 }
 
 /** Chooses the sign-in to send, given the methods the server allows. */

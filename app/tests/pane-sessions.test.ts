@@ -11,6 +11,7 @@ import {
   type PaneOutput,
 } from "../server/pane-sessions.js";
 import type { SshClient } from "../server/ssh-connect.js";
+import type { MacLookupSettings } from "../server/wake-on-lan.js";
 import { settings } from "./helpers.js";
 
 const MS_PER_HOUR = 3_600_000;
@@ -19,6 +20,9 @@ const SCROLLBACK = settings.terminal.scrollback;
 // Node's timers wait at most this long, so longer waits go in steps.
 const MAX_TIMER_MS = 2 ** 31 - 1;
 const SIZE: Message = { cols: 80, rows: 24 };
+const LARGEST = { cols: settings.terminal.colsMax, rows: settings.terminal.rowsMax };
+// What the stand-in shell's stream buffers, in bytes. Any size does.
+const STREAM_BUFFER = 1000;
 
 /** A page's socket, as a session sees it. */
 class FakeOutput implements PaneOutput {
@@ -31,8 +35,19 @@ class FakeOutput implements PaneOutput {
     this.messages.push(message);
   }
 
-  binary(data: Buffer): void {
+  /** While held, what is sent counts as still on its way. */
+  held: (() => void)[] | null = null;
+
+  binary(data: Buffer, sent: () => void): void {
     this.data.push(data);
+    if (this.held) this.held.push(sent);
+    else sent();
+  }
+
+  release(): void {
+    const held = this.held ?? [];
+    this.held = null;
+    for (const sent of held) sent();
   }
 
   end(reason: string, elsewhere = false): void {
@@ -49,23 +64,36 @@ class FakeOutput implements PaneOutput {
 /** An SSH client with a shell that the test writes output into. */
 function fakeClient(): {
   client: SshClient;
-  shell: EventEmitter & { setWindow: ReturnType<typeof vi.fn> };
+  shell: EventEmitter & {
+    setWindow: ReturnType<typeof vi.fn>;
+    pause: ReturnType<typeof vi.fn>;
+    resume: ReturnType<typeof vi.fn>;
+    readableHighWaterMark: number;
+  };
   ended: () => boolean;
+  /** The options the shell was opened with. */
+  shellOptions: () => unknown;
 } {
+  let shellOptions: unknown = null;
   const shell = Object.assign(new EventEmitter(), {
     stderr: new EventEmitter(),
     write: vi.fn(),
     setWindow: vi.fn(),
+    pause: vi.fn(),
+    resume: vi.fn(),
+    readableHighWaterMark: STREAM_BUFFER,
   });
   let ended = false;
   const client = Object.assign(new EventEmitter(), {
-    shell: (_options: unknown, done: (error: Error | undefined, channel: unknown) => void) =>
-      done(undefined, shell),
+    shell: (options: unknown, done: (error: Error | undefined, channel: unknown) => void) => {
+      shellOptions = options;
+      done(undefined, shell);
+    },
     end: () => {
       ended = true;
     },
   });
-  return { client: client as unknown as SshClient, shell, ended: () => ended };
+  return { client: client as unknown as SshClient, shell, ended: () => ended, shellOptions: () => shellOptions };
 }
 
 async function terminal(
@@ -73,11 +101,12 @@ async function terminal(
   userId: number,
   out: PaneOutput,
   scrollback: () => number = () => SCROLLBACK,
+  open: Message = SIZE,
 ) {
-  const { client, shell, ended } = fakeClient();
-  const session = new TerminalSession(userId, client, out, registry, scrollback);
-  await session.start(SIZE);
-  return { session, shell, ended };
+  const { client, shell, ended, shellOptions } = fakeClient();
+  const session = new TerminalSession(userId, client, out, registry, scrollback, LARGEST);
+  await session.start(open);
+  return { session, shell, ended, shellOptions };
 }
 
 /** What a terminal of the same size shows after the given output, serialized. */
@@ -236,6 +265,51 @@ describe("pane sessions", () => {
     expect(registry.find(alice, session.id)).toBeNull();
   });
 
+  it("ends for the page that closes its pane, even when its lost socket never detached", async () => {
+    const { session, ended } = await terminal(registry, alice, new FakeOutput());
+
+    session.closeFrom(session.attachment);
+
+    expect(ended()).toBe(true);
+    expect(registry.find(alice, session.id)).toBeNull();
+  });
+
+  it("ends for the page that closes its pane after detaching", async () => {
+    const out = new FakeOutput();
+    const { session, ended } = await terminal(registry, alice, out);
+
+    session.detach(out);
+    session.closeFrom(session.attachment);
+
+    expect(ended()).toBe(true);
+  });
+
+  it("keeps running when a page closes a pane that another page took over", async () => {
+    const { session, ended } = await terminal(registry, alice, new FakeOutput());
+    const before = session.attachment;
+    const second = new FakeOutput();
+
+    session.attach(second);
+    session.closeFrom(before);
+    expect(ended()).toBe(false);
+
+    session.detach(second);
+    session.closeFrom(before);
+    expect(ended()).toBe(false);
+  });
+
+  it("ends for a page that never attached only while no page shows it", async () => {
+    const out = new FakeOutput();
+    const { session, ended } = await terminal(registry, alice, out);
+
+    session.closeFrom(null);
+    expect(ended()).toBe(false);
+
+    session.detach(out);
+    session.closeFrom(null);
+    expect(ended()).toBe(true);
+  });
+
   it("ends the session when the shell exits", async () => {
     const { session, shell, ended } = await terminal(registry, alice, new FakeOutput());
 
@@ -266,6 +340,21 @@ describe("pane sessions", () => {
     await session.handle({ type: "resize", cols: Number(SIZE.cols) + 1, rows: Number(SIZE.rows) + 1 });
 
     expect(shell.setWindow).toHaveBeenLastCalledWith(Number(SIZE.rows) + 1, Number(SIZE.cols) + 1, 0, 0);
+  });
+
+  it("cuts a resize past the largest size down to it", async () => {
+    const { session, shell } = await terminal(registry, alice, new FakeOutput());
+
+    await session.handle({ type: "resize", cols: LARGEST.cols + 1, rows: LARGEST.rows + 1 });
+
+    expect(shell.setWindow).toHaveBeenLastCalledWith(LARGEST.rows, LARGEST.cols, 0, 0);
+  });
+
+  it("opens a shell no larger than the largest size", async () => {
+    const tooLarge = { cols: LARGEST.cols + 1, rows: LARGEST.rows + 1 };
+    const { shellOptions } = await terminal(registry, alice, new FakeOutput(), undefined, tooLarge);
+
+    expect(shellOptions()).toMatchObject(LARGEST);
   });
 });
 
@@ -381,5 +470,141 @@ describe("terminal replay", () => {
     const expected = await screenAfter("before");
     await vi.waitFor(() => expect(third.text).toBe(expected));
     expect(second.text).toBe("");
+  });
+});
+
+describe("terminal flow control", () => {
+  const flood = "x".repeat(STREAM_BUFFER);
+  let registry: PaneRegistry;
+
+  beforeEach(() => {
+    registry = new PaneRegistry(() => DETACHED_MS);
+  });
+
+  it("pauses the shell until the server's terminal has parsed its output", async () => {
+    const { shell } = await terminal(registry, 1, new FakeOutput());
+
+    shell.emit("data", Buffer.from(flood));
+
+    expect(shell.pause).toHaveBeenCalledOnce();
+    expect(shell.resume).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(shell.resume).toHaveBeenCalledOnce());
+  });
+
+  it("leaves the shell running for less than its stream buffers", async () => {
+    const { shell } = await terminal(registry, 1, new FakeOutput());
+    shell.emit("data", Buffer.from(flood.slice(1)));
+    expect(shell.pause).not.toHaveBeenCalled();
+  });
+
+  it("keeps the shell paused until the page has been sent its output", async () => {
+    const out = new FakeOutput();
+    out.held = [];
+    const { shell } = await terminal(registry, 1, out);
+
+    shell.emit("data", Buffer.from(flood));
+    await screenAfter(flood);
+    expect(shell.resume).not.toHaveBeenCalled();
+
+    out.release();
+    await vi.waitFor(() => expect(shell.resume).toHaveBeenCalledOnce());
+  });
+
+  it("doesn't wait for a page that left", async () => {
+    const out = new FakeOutput();
+    out.held = [];
+    const { session, shell } = await terminal(registry, 1, out);
+
+    shell.emit("data", Buffer.from(flood));
+    session.detach(out);
+
+    await vi.waitFor(() => expect(shell.resume).toHaveBeenCalledOnce());
+  });
+
+  it("doesn't wait for a page that another took over from", async () => {
+    const out = new FakeOutput();
+    out.held = [];
+    const { session, shell } = await terminal(registry, 1, out);
+
+    shell.emit("data", Buffer.from(flood));
+    session.attach(new FakeOutput());
+
+    await vi.waitFor(() => expect(shell.resume).toHaveBeenCalledOnce());
+  });
+});
+
+describe("a pane's MAC lookup", () => {
+  const alice = 1;
+  const MAC = "0a:1b:2c:3d:4e:5f";
+  const lookup: MacLookupSettings = {
+    ...settings.wakeOnLan.macLookup,
+    pattern: "^(?<mac>\\S+) (?<card>.+)$",
+    commands: [{ label: "test", command: "look {address}" }],
+  };
+
+  /**
+   * A client reached on remoteAddress. Each command's channel prints what
+   * reply gives, or never closes for null. An error refuses the channel.
+   */
+  function lookupClient(remoteAddress: string | undefined, reply: (command: string) => string | null | Error) {
+    const closed = vi.fn();
+    const client = Object.assign(new EventEmitter(), {
+      _sock: remoteAddress === undefined ? undefined : { remoteAddress },
+      end: vi.fn(),
+      exec: (command: string, done: (error: Error | undefined, channel: unknown) => void) => {
+        const answer = reply(command);
+        if (answer instanceof Error) return done(answer, undefined);
+        const channel = Object.assign(new EventEmitter(), {
+          stderr: Object.assign(new EventEmitter(), { resume: vi.fn() }),
+          close: closed,
+        });
+        done(undefined, channel);
+        if (answer === null) return;
+        channel.stderr.emit("data", Buffer.from("noise on stderr\n"));
+        channel.emit("data", Buffer.from(answer));
+        channel.emit("close");
+      },
+    });
+    const session = new TerminalSession(alice, client as unknown as SshClient, new FakeOutput(), new PaneRegistry(() => 0), () => 1, LARGEST);
+    return { session, closed };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("asks over the connection about the IP address it reached, in its plain form", async () => {
+    const commands: string[] = [];
+    const { session } = lookupClient("::ffff:192.0.2.7", (command) => {
+      commands.push(command);
+      return `${MAC} eth0\n`;
+    });
+    expect(await session.findMac(lookup)).toEqual({ mac: MAC, card: "eth0", lookup: "test", address: "192.0.2.7" });
+    expect(commands).toEqual(["look 192.0.2.7"]);
+  });
+
+  it("drops the zone of an IPv6 address", async () => {
+    const { session } = lookupClient("fe80::1%eth0", () => `${MAC} eth0\n`);
+    expect((await session.findMac(lookup)).address).toBe("fe80::1");
+  });
+
+  it("refuses when the connection's address can't be told", async () => {
+    const { session } = lookupClient(undefined, () => `${MAC} eth0\n`);
+    await expect(session.findMac(lookup)).rejects.toThrow(HttpError);
+  });
+
+  it("says so when the host refuses to run the lookup", async () => {
+    const { session } = lookupClient("192.0.2.7", () => new Error("no more channels"));
+    await expect(session.findMac(lookup)).rejects.toThrow("no more channels");
+  });
+
+  it("closes a lookup that runs past the time limit, and says so", async () => {
+    vi.useFakeTimers();
+    const { session, closed } = lookupClient("192.0.2.7", () => null);
+    const failure = session.findMac(lookup);
+    const seen = expect(failure).rejects.toThrow(`${lookup.timeoutSeconds} seconds`);
+    await vi.advanceTimersByTimeAsync(lookup.timeoutSeconds * 1000);
+    await seen;
+    expect(closed).toHaveBeenCalled();
   });
 });

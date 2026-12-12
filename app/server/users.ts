@@ -30,6 +30,9 @@ interface UserRow {
 }
 
 export class UserService {
+  /** The hash an unknown username is checked against, made on first use. */
+  private standInHash: Promise<string> | null = null;
+
   constructor(
     private readonly db: Db,
     private readonly terminal: Settings["terminal"],
@@ -76,12 +79,27 @@ export class UserService {
     return this.insert(name, await this.hash(password), isAdmin);
   }
 
+  /**
+   * The user, when the password is theirs. An unknown username is checked
+   * against a stand-in hash, so its answer takes as long as a wrong
+   * password's, and the time can't tell which usernames exist.
+   */
   async authenticate(username: string, password: string): Promise<User | null> {
     const row = this.db
       .prepare("SELECT * FROM users WHERE username = ?")
       .get(username.trim()) as UserRow | undefined;
-    if (!row || !(await this.verify(password, row.password_hash))) return null;
+    if (!row) {
+      this.standInHash ??= this.hash(crypto.randomBytes(SALT_BYTES).toString("base64"));
+      await this.verify(password, await this.standInHash);
+      return null;
+    }
+    if (!(await this.verify(password, row.password_hash))) return null;
     return this.view(row);
+  }
+
+  /** Whether password is the user's own, as asked before showing a saved secret. */
+  async confirmPassword(id: number, password: string): Promise<boolean> {
+    return this.verify(password, this.requireRow(id).password_hash);
   }
 
   async setPassword(id: number, password: string): Promise<void> {
@@ -93,16 +111,20 @@ export class UserService {
       .run(hash, id);
   }
 
+  /**
+   * Sets a new password when current is the user's own. Gives whether it
+   * was, so the caller can count a wrong one against the sign-in limit.
+   */
   async changeOwnPassword(
     id: number,
     current: string,
     next: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
+    this.checkPassword(next);
     const row = this.requireRow(id);
-    if (!(await this.verify(current, row.password_hash))) {
-      throw new HttpError(400, "Your current password is wrong");
-    }
+    if (!(await this.verify(current, row.password_hash))) return false;
     await this.setPassword(id, next);
+    return true;
   }
 
   /**

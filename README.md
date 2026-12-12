@@ -145,6 +145,28 @@ Write the entry before starting the release, and pick the bump that gives its ve
 - **Clone:** open a host and press **Duplicate**. The copy appears right after the original.
   - Leave the secret boxes empty to keep the saved password or key.
   - The trusted host key is kept if the address and port stay the same.
+- **See a saved password or key:** open the host or credential and press the eye (👁) next to it. Press it again to hide it.
+  - The first time, Paneshell asks for your own password.
+  - After that, eyes in any form show values without asking for 10 minutes. An admin can change how long.
+  - The time counts from when you typed the password, and covers only that browser's sign-in.
+  - The first time in a form, it asks for your own Paneshell password.
+- **Remove a saved passphrase:** press the ✕ next to it, then save. The key stays.
+- **Wake a host:** give it a **MAC address** in its form, then press its ⏻ button. See [Waking hosts](#waking-hosts).
+
+## Waking hosts
+
+The ⏻ button next to a host opens its wake window.
+
+- The window pings the host every few seconds while it is open. It shows **Alive** in green or **Off** in red, with a log of the pings.
+- **Wake** sends Wake-on-LAN packets to the MAC address in the window. It starts as the host's saved one. A change there is used only for that wake; to change the saved one, edit the host.
+- The host's network card must have Wake-on-LAN turned on, in its BIOS or UEFI and in its operating system.
+
+Paneshell's own server sends the packets and the pings:
+
+- The packets go to the broadcast address in the settings, `255.255.255.255` by default, and to the host's address.
+- A broadcast reaches only the server's own network. So the host must be on the same network as the server.
+- **In Docker, this needs `network_mode: host`.** A broadcast from Docker's own network doesn't reach the LAN. Uncomment the line in `app/docker-compose.yml`. The `ports` then don't apply: the app listens on `server.port` of the machine itself.
+- Behind Caddy, with `app/docker-compose.caddy.yml`, waking doesn't reach the LAN. The ping still works.
 
 ## Panes that keep running
 
@@ -215,7 +237,7 @@ Credentials are private to each user, like hosts.
 Export and import live under **Settings → Import & export**, at the bottom of the sidebar.
 
 **Export** downloads one file with all your hosts and credentials:
-- groups, order and trusted host keys;
+- groups, order, trusted host keys and MAC addresses;
 - passwords and keys, encrypted with a passphrase you choose.
 
 Keep the passphrase: the file can't be opened without it.
@@ -256,19 +278,30 @@ The `terminal` settings set what each user can pick under **Settings → Termina
 - The server refuses to start if a font's stylesheets are missing from the image. A mounted `settings.json` can only offer fonts the image bundles.
 - If a font is removed from the list, or the limits change, users whose choice is no longer allowed get the defaults.
 
-**Settings an admin can change in the app.** Three settings can also be changed by an admin under **Settings → Server**, for everyone:
+**Settings an admin can change in the app.** Four settings can also be changed by an admin under **Settings → Server**, for everyone:
 
 | Setting | What it is | Default | Range |
 |---|---|---|---|
 | `terminal.scrollback` | Lines each terminal keeps to scroll back through | 10,000 | 1,000–100,000 |
 | `panes.detachedHours` | How long a pane keeps running with no page showing it | 720 (30 days) | 1–2,160 (90 days) |
 | `auth.sessionLifetimeHours` | How long a sign-in lasts | 720 (30 days) | 1–8,760 (365 days) |
+| `auth.secretConfirmMinutes` | How long saved passwords and keys can be shown after you type your password | 10 | 1–60 |
 
 - The settings file holds each default and its range, in the setting's `…Min` and `…Max` neighbours. A value saved in the app overrides the default, within that range.
 - If you narrow a range in the file so that a saved value falls outside it, the default applies again.
 - **Scrollback:** the server keeps the same history for each running terminal, so it can come back after a reload. A change applies to the server's copies at once, and to open pages once they reload. On a busy server, a lower value uses less memory.
 - **Pane lifetime:** a change applies at once, also to panes already waiting.
 - **Sign-in lifetime:** a change applies to new sign-ins. Existing ones keep the expiry they got.
+- **Showing saved secrets:** a change applies the next time someone types their password. A window already open keeps its end.
+- **Your own settings file:** if `SETTINGS_FILE` points to your own copy, it must also have `auth.secretConfirmMinutes`, `auth.secretConfirmMinutesMin` and `auth.secretConfirmMinutesMax`, or the server refuses to start.
+
+The `wakeOnLan` settings are for the wake window:
+- `port` is the UDP port the wake packets go to, and `broadcastAddress` the IPv4 broadcast address.
+- `packets` is how many packets each wake sends, `packetGapMs` apart.
+- `pingIntervalSeconds` is the wait after one ping before the next. `pingTimeoutSeconds` is how long a ping waits for a reply, and `commandTimeoutSeconds` the longest a ping may run.
+- `localPing` is the ping program and its arguments. `{address}` and `{timeoutSeconds}` stand for their values.
+- `pingTimePattern` finds the reply time in the ping's output, in its first group.
+- A settings file of your own must have the whole `wakeOnLan` block, or the server refuses to start.
 
 The `transfer` settings are for host export files:
 - `maxImportBytes` is the largest file an import accepts.

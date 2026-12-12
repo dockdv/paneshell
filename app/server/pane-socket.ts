@@ -41,8 +41,13 @@ const PANE_KINDS = new Map<string, PaneFactory>([
   [
     "terminal",
     (userId, client, out, deps) =>
-      new TerminalSession(userId, client, out, deps.panes, () =>
-        deps.serverSettings.value("terminal.scrollback"),
+      new TerminalSession(
+        userId,
+        client,
+        out,
+        deps.panes,
+        () => deps.serverSettings.value("terminal.scrollback"),
+        { cols: deps.settings.terminal.colsMax, rows: deps.settings.terminal.rowsMax },
       ),
   ],
   ["files", (userId, client, out, deps) => new FilesSession(userId, client, out, deps.panes)],
@@ -55,21 +60,27 @@ const PANE_KINDS = new Map<string, PaneFactory>([
 export function attachPaneSockets(server: Server, deps: PaneSocketDeps): void {
   const wss = new WebSocketServer({ noServer: true });
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    const userId = authorizeUpgrade(req, deps.sessions);
-    if (userId === null) {
+    const signedIn = authorizeUpgrade(req, deps.sessions);
+    if (signedIn === null) {
       socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
       socket.destroy();
       return;
     }
-    wss.handleUpgrade(req, socket, head, (ws) => new PaneSocket(ws, userId, deps));
+    wss.handleUpgrade(req, socket, head, (ws) => new PaneSocket(ws, signedIn, deps));
   });
+}
+
+/** Who opened a socket, and the token of the sign-in they used. */
+interface SignedIn {
+  userId: number;
+  token: string;
 }
 
 /**
  * The signed-in user, or null. The Origin must match the Host, so another
  * site can't open a shell with the user's cookie.
  */
-function authorizeUpgrade(req: IncomingMessage, sessions: SessionStore): number | null {
+function authorizeUpgrade(req: IncomingMessage, sessions: SessionStore): SignedIn | null {
   try {
     if (new URL(req.url ?? "", "http://localhost").pathname !== SOCKET_PATH) return null;
     const origin = req.headers.origin;
@@ -77,7 +88,9 @@ function authorizeUpgrade(req: IncomingMessage, sessions: SessionStore): number 
   } catch {
     return null;
   }
-  return sessions.userId(readCookie(req.headers.cookie, SESSION_COOKIE));
+  const token = readCookie(req.headers.cookie, SESSION_COOKIE);
+  const userId = sessions.userId(token);
+  return token === undefined || userId === null ? null : { userId, token };
 }
 
 /**
@@ -88,6 +101,8 @@ function authorizeUpgrade(req: IncomingMessage, sessions: SessionStore): number 
  *
  * When the socket closes, its session only detaches: the page may come
  * back. A "close" message ends the session for good.
+ *
+ * When the sign-in it was opened with is ended, so is the socket.
  */
 class PaneSocket implements PaneOutput {
   private session: PaneSession | null = null;
@@ -96,12 +111,16 @@ class PaneSocket implements PaneOutput {
   private hostKeyAnswer: ((accept: boolean) => void) | null = null;
   private hostKeyProblem: string | null = null;
   private promptAnswer: ((answers: string[] | null) => void) | null = null;
+  private readonly userId: number;
+  private readonly stopWatching: () => void;
 
   constructor(
     private readonly ws: WebSocket,
-    private readonly userId: number,
+    { userId, token }: SignedIn,
     private readonly deps: PaneSocketDeps,
   ) {
+    this.userId = userId;
+    this.stopWatching = deps.sessions.watch(userId, token, () => this.end("You were signed out"));
     ws.on("message", (data, isBinary) => this.receive(data, isBinary));
     ws.on("close", () => this.finish());
     ws.on("error", () => this.finish());
@@ -111,8 +130,9 @@ class PaneSocket implements PaneOutput {
     if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(message));
   }
 
-  binary(data: Buffer): void {
-    if (this.ws.readyState === WebSocket.OPEN) this.ws.send(data, { binary: true });
+  binary(data: Buffer, sent: () => void): void {
+    if (this.ws.readyState === WebSocket.OPEN) this.ws.send(data, { binary: true }, sent);
+    else sent();
   }
 
   end(reason: string, elsewhere = false): void {
@@ -124,6 +144,7 @@ class PaneSocket implements PaneOutput {
 
   private finish(): void {
     this.ended = true;
+    this.stopWatching();
     this.hostKeyAnswer?.(false);
     this.hostKeyAnswer = null;
     this.promptAnswer?.(null);
@@ -133,7 +154,8 @@ class PaneSocket implements PaneOutput {
   }
 
   private receive(data: RawData, isBinary: boolean): void {
-    if (isBinary) return;
+    // A closing socket can still deliver messages. None may open or attach to a session.
+    if (isBinary || this.ended) return;
     let message: Message;
     try {
       message = JSON.parse(String(data)) as Message;
@@ -161,9 +183,15 @@ class PaneSocket implements PaneOutput {
     }
   }
 
+  /**
+   * The new session is kept here as well as in this.session: if the page
+   * leaves while the shell starts, this.session is cleared, and a start
+   * that then fails must still end the session.
+   */
   private async open(message: Message): Promise<void> {
     if (this.opening || this.session) return;
     this.opening = true;
+    let session: PaneSession | null = null;
     try {
       const create = PANE_KINDS.get(String(message.kind));
       if (!create) throw new Error("Unknown pane kind");
@@ -178,7 +206,7 @@ class PaneSocket implements PaneOutput {
         client.end();
         return;
       }
-      const session = create(this.userId, client, this, this.deps);
+      session = create(this.userId, client, this, this.deps);
       this.session = session;
       await session.start(message);
       // A page that left while the shell started would never learn its id.
@@ -186,10 +214,10 @@ class PaneSocket implements PaneOutput {
         session.end("The page went away");
         return;
       }
-      this.json({ type: "ready", paneId: session.id, resumed: false });
+      this.json({ type: "ready", paneId: session.id, attachment: session.attachment, resumed: false });
     } catch (error) {
       const reason = this.hostKeyProblem ?? messageOf(error);
-      if (this.session) this.session.end(reason);
+      if (session) session.end(reason);
       else this.end(reason);
     }
   }
@@ -207,7 +235,7 @@ class PaneSocket implements PaneOutput {
     }
     this.session = session;
     session.attach(this);
-    this.json({ type: "ready", paneId: session.id, resumed: true });
+    this.json({ type: "ready", paneId: session.id, attachment: session.attachment, resumed: true });
     try {
       session.replay(message);
     } catch (error) {
@@ -217,10 +245,12 @@ class PaneSocket implements PaneOutput {
 
   /**
    * A key that matches the saved one is trusted. An unknown or changed key
-   * is shown to the user, and saved if they trust it.
+   * is shown to the user, and saved if they trust it. With the page gone
+   * there is nobody to ask, so it is refused.
    */
   private async checkHostKey(host: HostConnection, fingerprint: string): Promise<boolean> {
     if (host.hostKey === fingerprint) return true;
+    if (this.ended) return false;
     const accept = await new Promise<boolean>((resolve) => {
       this.hostKeyAnswer = resolve;
       this.json({
@@ -231,14 +261,21 @@ class PaneSocket implements PaneOutput {
         previous: host.hostKey,
       });
     });
-    if (accept) this.deps.hosts.trustHostKey(this.userId, host.id, fingerprint);
-    else this.hostKeyProblem = "The host key was not trusted";
+    if (accept) {
+      this.deps.hosts.trustHostKey(this.userId, host.id, fingerprint);
+      // SSH checks the key again each time it renews its session keys, by
+      // when no page may be there to answer.
+      host.hostKey = fingerprint;
+    } else {
+      this.hostKeyProblem = "The host key was not trusted";
+    }
     return accept;
   }
 
-  /** Asks the browser for sign-in secrets. No answer, or the wrong count, is a cancel. */
+  /** Asks the browser for sign-in secrets. No answer, the wrong count, or a page that is gone is a cancel. */
   private async ask(prompts: SecretPrompt[]): Promise<string[]> {
     const answers = await new Promise<string[] | null>((resolve) => {
+      if (this.ended) return resolve(null);
       this.promptAnswer = resolve;
       this.json({ type: "prompt", prompts });
     });

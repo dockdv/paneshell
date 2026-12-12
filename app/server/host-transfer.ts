@@ -44,6 +44,8 @@ interface Contents {
     secret: AuthSecret;
     credential: number | null;
     hostKey: string | null;
+    /** Missing in files from before hosts had one. */
+    mac?: string | null;
   }[];
 }
 
@@ -84,6 +86,7 @@ export class HostTransfer {
         secret: host.credentialId === null ? this.hosts.connection(userId, host.id).secret : {},
         credential: host.credentialId === null ? null : (indexOf.get(host.credentialId) ?? null),
         hostKey: host.hostKey,
+        mac: host.mac,
       })),
     };
     const cost = this.settings.transfer.scrypt;
@@ -140,6 +143,7 @@ export class HostTransfer {
           authType: host.authType,
           secret: host.secret,
           credentialId,
+          mac: host.mac ?? null,
         }),
       );
       if (typeof host.hostKey === "string" && host.hostKey) {

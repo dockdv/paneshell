@@ -2,6 +2,7 @@ import { api } from "./api";
 import { field, h, messageOf, showDialog } from "./dom";
 import { methodFields } from "./method-fields";
 import type { CredentialView, HostView, Me, PaneKind } from "./types";
+import { WakeWindow } from "./wake";
 
 // The TCP port range.
 const MAX_PORT = 65535;
@@ -31,12 +32,16 @@ export class HostList {
   private readonly folded = new Set<string>(loadFolded());
   private dragging: HostView | null = null;
 
-  /** foldGroups folds every group once the list first loads, as after signing in. */
+  /**
+   * foldGroups folds every group once the list first loads, as after
+   * signing in. loaded gets the hosts each time they load.
+   */
   constructor(
     container: HTMLElement,
     private readonly me: Me,
     private readonly open: (host: HostView, kind: PaneKind) => void,
     foldGroups: boolean,
+    private readonly loaded: (hosts: HostView[]) => void,
   ) {
     // Folds every group while any is open, else unfolds them all. Like a
     // group header, it waits for the search to clear.
@@ -79,6 +84,7 @@ export class HostList {
         api<CredentialView[]>("GET", "/api/credentials"),
       ]);
       this.render();
+      this.loaded(this.hosts);
     } catch (error) {
       this.listEl.replaceChildren(h("li", { class: "empty" }, messageOf(error)));
     }
@@ -204,6 +210,7 @@ export class HostList {
         host.name,
       ),
       h("button", { class: "icon", title: "Open files", onclick: () => this.open(host, "files") }, "📁"),
+      h("button", { class: "icon", title: "Wake or ping the host", onclick: () => new WakeWindow(host, this.me) }, "⏻"),
       h("button", { class: "icon", title: "Edit host", onclick: () => this.edit(host) }, "✎"),
     );
     return item;
@@ -317,6 +324,12 @@ export class HostList {
       placeholder: "None",
       autocomplete: "off",
     });
+    const mac = h("input", {
+      value: filled?.mac,
+      placeholder: "Optional, for Wake-on-LAN",
+      autocomplete: "off",
+      spellcheck: "false",
+    });
     // A saved credential, or the host's own method and secret below it.
     const credential = h(
       "select",
@@ -326,7 +339,8 @@ export class HostList {
         h("option", { value: saved.id, selected: saved.id === filled?.credentialId }, saved.name),
       ),
     );
-    const own = methodFields(this.me.authMethods, filled?.authType ?? null);
+    const savedUrl = filled && `/api/hosts/${filled.id}`;
+    const own = methodFields(this.me.authMethods, this.me.keyTypes, filled?.authType ?? null, savedUrl);
     const showOwn = (): void => {
       own.element.hidden = credential.value !== "";
     };
@@ -368,6 +382,7 @@ export class HostList {
     }
 
     const dialog = showDialog({
+      fixedSize: true,
       title: host ? `Edit ${host.name}` : source ? `Copy ${source.name}` : "Add a host",
       content: h(
         "div",
@@ -378,6 +393,7 @@ export class HostList {
         field("Username", username),
         field("Group", group),
         groupChoices,
+        field("MAC address", mac),
         this.credentials.length > 0 ? field("Credential", credential) : null,
         own.element,
         keyNote,
@@ -390,6 +406,7 @@ export class HostList {
           port: port.value === "" ? undefined : Number(port.value),
           username: username.value,
           group: group.value,
+          mac: mac.value,
           credentialId: credential.value === "" ? null : Number(credential.value),
           authType: own.authType(),
           secret: own.secret(),

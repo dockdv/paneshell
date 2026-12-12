@@ -56,9 +56,11 @@ export class Workspace implements PaneOwner {
   private saving = false;
   private saveAgain = false;
 
+  /** onHostsEdited loads the hosts again after a pane saved a change to one. */
   constructor(
     container: HTMLElement,
     private readonly me: Me,
+    private readonly onHostsEdited: () => void,
   ) {
     container.append(this.tabBar, this.stage);
     this.stage.append(this.welcome);
@@ -106,6 +108,15 @@ export class Workspace implements PaneOwner {
   }
 
   /** Tells every open pane that the user's terminal font or size changed. */
+  hostsEdited(): void {
+    this.onHostsEdited();
+  }
+
+  /** The user's hosts, as just loaded, for the panes that show them. */
+  hostsChanged(hosts: HostView[]): void {
+    for (const tab of this.tabs) for (const pane of tab.panes) pane.hostsChanged(hosts);
+  }
+
   terminalChanged(): void {
     for (const tab of this.tabs) for (const pane of tab.panes) pane.terminalChanged();
   }
@@ -278,6 +289,7 @@ export class Workspace implements PaneOwner {
     tab.body.remove();
     tab.button.remove();
     this.tabs.splice(this.tabs.indexOf(tab), 1);
+    if (this.active !== tab) return;
     const next = this.tabs.at(-1);
     if (next) {
       this.activate(next);

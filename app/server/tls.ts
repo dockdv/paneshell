@@ -160,11 +160,16 @@ function namesIn(cert: crypto.X509Certificate): string[] {
     .split(",")
     .map((entry) => entry.trim())
     .filter((entry) => entry !== "")
-    .map((entry) => entry.slice(entry.indexOf(":") + 1).toLowerCase());
+    .map((entry) => entry.slice(entry.indexOf(":") + 1));
+}
+
+/** A name in the one form to compare it in. An IPv6 address has many, and a URL gives its shortest. */
+function comparable(name: string): string {
+  return net.isIPv6(name) ? new URL(`http://[${name}]`).hostname : name.toLowerCase();
 }
 
 function sameNames(found: readonly string[], wanted: readonly string[]): boolean {
-  const have = new Set(found);
-  const want = new Set(wanted.map((name) => name.toLowerCase()));
+  const have = new Set(found.map(comparable));
+  const want = new Set(wanted.map(comparable));
   return have.size === want.size && [...want].every((name) => have.has(name));
 }

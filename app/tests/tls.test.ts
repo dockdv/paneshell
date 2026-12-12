@@ -79,4 +79,14 @@ describe.skipIf(!hasOpenssl)("SelfSignedTls", () => {
     expect(again.equals(first)).toBe(true);
     expect(renamed.equals(first)).toBe(false);
   });
+
+  it("reuses a certificate that names an IPv6 address, however it is written", () => {
+    const dir = tempDir();
+    const days = settings.tls.selfSignedValidityDays;
+    const first = new SelfSignedTls(dir, tlsHostnames("2001:db8::1"), days).load().cert;
+    const again = new SelfSignedTls(dir, tlsHostnames("2001:DB8:0:0::1"), days).load().cert;
+    const other = new SelfSignedTls(dir, tlsHostnames("2001:db8::2"), days).load().cert;
+    expect(again.equals(first)).toBe(true);
+    expect(other.equals(first)).toBe(false);
+  });
 });

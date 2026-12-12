@@ -91,14 +91,21 @@ export function submitForm(
 
 export interface DialogOptions extends FormOptions {
   title: string;
+  /**
+   * A fixed size, for a form with many fields: the title and the action
+   * row stay put, and the content between them scrolls when it doesn't
+   * fit. Otherwise the dialog fits its content.
+   */
+  fixedSize?: boolean;
 }
 
 /** A modal form that closes once onSubmit succeeds. Errors from onSubmit show inside it. */
 export function showDialog(options: DialogOptions): HTMLDialogElement {
-  const dialog = h("dialog");
+  const dialog = h("dialog", options.fixedSize ? { class: "fixed" } : {});
   const form = submitForm(
     {
       ...options,
+      content: options.fixedSize ? h("div", { class: "dialog-scroll" }, options.content) : options.content,
       onSubmit: async () => {
         await options.onSubmit();
         dialog.close();

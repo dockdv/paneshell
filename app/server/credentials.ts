@@ -2,6 +2,8 @@ import { authMethod, storedSecret, type AuthMethod, type AuthSecret, type SignIn
 import type { Db } from "./db.js";
 import { HttpError } from "./errors.js";
 import type { SecretBox } from "./secret-box.js";
+import type { Settings } from "./settings.js";
+import { checkNewKey } from "./ssh-keys.js";
 
 /** A credential as the browser sees it: never with its secret. */
 export interface CredentialView {
@@ -29,6 +31,7 @@ export class CredentialStore {
   constructor(
     private readonly db: Db,
     private readonly box: SecretBox,
+    private readonly settings: Settings,
   ) {}
 
   /** In name order. */
@@ -43,6 +46,7 @@ export class CredentialStore {
     const body = asObject(input);
     const name = this.name(body);
     const method = this.method(body.authType);
+    checkNewKey(method, body.secret, this.settings.keys.signInTypes);
     const secret = storedSecret(this.box, method, body.secret, null);
     const result = this.db
       .prepare(
@@ -58,6 +62,7 @@ export class CredentialStore {
     const body = asObject(input);
     const name = this.name(body);
     const method = this.method(body.authType);
+    checkNewKey(method, body.secret, this.settings.keys.signInTypes);
     const secret = storedSecret(this.box, method, body.secret, {
       authType: row.auth_type,
       secret: row.secret,

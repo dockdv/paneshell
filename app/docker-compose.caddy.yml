@@ -21,7 +21,9 @@ services:
   paneshell:
     image: ghcr.io/dockdv/paneshell:latest
     restart: unless-stopped
-    # Reachable only through Caddy, on the internal network.
+    # Reachable only through Caddy, on the internal network. Waking a host
+    # broadcasts on the LAN, which can't be reached from here: for waking,
+    # use docker-compose.yml with network_mode: host.
     environment:
       # Caddy handles HTTPS, so the app serves plain HTTP to it.
       TLS_DISABLED: "true"

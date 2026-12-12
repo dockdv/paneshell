@@ -10,6 +10,8 @@ import type { Db } from "./db.js";
 import { HttpError } from "./errors.js";
 import type { SecretBox } from "./secret-box.js";
 import type { Settings } from "./settings.js";
+import { checkNewKey } from "./ssh-keys.js";
+import { parseMac } from "./wake-on-lan.js";
 
 // The TCP port range.
 const MAX_PORT = 65535;
@@ -27,6 +29,8 @@ export interface HostView {
   hostKey: string | null;
   /** The sidebar group; empty for none. */
   group: string;
+  /** The MAC address that wakes the host, as aa:bb:cc:dd:ee:ff; null for none. */
+  mac: string | null;
 }
 
 /** What a connection needs, secret included. Stays on the server. */
@@ -53,6 +57,7 @@ interface HostRow {
   group_name: string;
   position: number;
   credential_id: number | null;
+  mac: string | null;
 }
 
 interface HostFields {
@@ -61,6 +66,7 @@ interface HostFields {
   port: number;
   username: string;
   group: string;
+  mac: string | null;
 }
 
 /** How a host signs in, as stored: a credential, or its own method and sealed secret. */
@@ -99,13 +105,14 @@ export class HostStore {
   /**
    * Adds a host at the end of its group. With copyFrom, the id of another
    * host of the same user, the new host is a copy: it takes over that
-   * host's secret and host key the way an update would, and sits right
-   * after it when they share a group.
+   * host's secret and host key the way an update would, its MAC address
+   * unless the body gives one, and sits right after it when they share a
+   * group.
    */
   create(userId: number, input: unknown): HostView {
     const body = asObject(input);
-    const fields = this.fields(body);
     const source = body.copyFrom == null ? null : this.row(userId, Number(body.copyFrom));
+    const fields = this.fields(body, source);
     const signIn = this.storedSignIn(userId, source, body);
     const hostKey = source ? this.keptHostKey(source, fields) : null;
     const index =
@@ -114,7 +121,7 @@ export class HostStore {
       const result = this.db
         .prepare(
           `INSERT INTO hosts (user_id, name, address, port, username, auth_type, secret,
-           credential_id, host_key, group_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           credential_id, host_key, group_name, mac, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           userId,
@@ -127,6 +134,7 @@ export class HostStore {
           signIn.credentialId,
           hostKey,
           fields.group,
+          fields.mac,
           Date.now(),
         );
       const newId = Number(result.lastInsertRowid);
@@ -140,13 +148,13 @@ export class HostStore {
   update(userId: number, id: number, input: unknown): HostView {
     const row = this.row(userId, id);
     const body = asObject(input);
-    const fields = this.fields(body);
+    const fields = this.fields(body, row);
     const signIn = this.storedSignIn(userId, row, body);
     this.db.transaction(() => {
       this.db
         .prepare(
           `UPDATE hosts SET name = ?, address = ?, port = ?, username = ?, auth_type = ?,
-           secret = ?, credential_id = ?, host_key = ? WHERE id = ? AND user_id = ?`,
+           secret = ?, credential_id = ?, host_key = ?, mac = ? WHERE id = ? AND user_id = ?`,
         )
         .run(
           fields.name,
@@ -157,6 +165,7 @@ export class HostStore {
           signIn.secret,
           signIn.credentialId,
           this.keptHostKey(row, fields),
+          fields.mac,
           id,
           userId,
         );
@@ -201,6 +210,19 @@ export class HostStore {
     this.db
       .prepare("UPDATE hosts SET host_key = NULL WHERE id = ? AND user_id = ?")
       .run(id, userId);
+  }
+
+  /** Saves only the host's MAC address. Blank means none. */
+  setMac(userId: number, id: number, value: unknown): HostView {
+    this.row(userId, id);
+    const mac = parseMac(value);
+    this.db.prepare("UPDATE hosts SET mac = ? WHERE id = ? AND user_id = ?").run(mac, id, userId);
+    return this.get(userId, id);
+  }
+
+  /** One host, as the browser sees it. */
+  get(userId: number, id: number): HostView {
+    return this.view(this.row(userId, id));
   }
 
   /** A host with a credential signs in with the credential as it is at connect time. */
@@ -248,6 +270,7 @@ export class HostStore {
       return { credentialId, authType: "", secret: this.box.seal(JSON.stringify({})) };
     }
     const method = authMethod(body.authType);
+    checkNewKey(method, body.secret, this.settings.keys.signInTypes);
     const saved = previous && { authType: previous.auth_type, secret: previous.secret };
     return {
       credentialId: null,
@@ -303,7 +326,11 @@ export class HostStore {
     ids.forEach((id, position) => statement.run(group, position, id, userId));
   }
 
-  private fields(body: Record<string, unknown>): HostFields {
+  /**
+   * The plain fields of a host form. Without a MAC address it takes that
+   * of previous, the saved host it follows; an empty one means none.
+   */
+  private fields(body: Record<string, unknown>, previous: HostRow | null = null): HostFields {
     const name = text(body.name).trim();
     const address = text(body.address).trim();
     const username = text(body.username).trim();
@@ -312,7 +339,14 @@ export class HostStore {
       throw new HttpError(400, "Address must be a host name or IP address");
     }
     if (!username) throw new HttpError(400, "Username is required");
-    return { name, address, username, port: this.port(body.port), group: groupName(body.group) };
+    return {
+      name,
+      address,
+      username,
+      port: this.port(body.port),
+      group: groupName(body.group),
+      mac: body.mac === undefined ? (previous?.mac ?? null) : parseMac(body.mac),
+    };
   }
 
   private port(value: unknown): number {
@@ -337,6 +371,7 @@ export class HostStore {
       credentialId: row.credential_id,
       hostKey: row.host_key,
       group: row.group_name,
+      mac: row.mac,
     };
   }
 }

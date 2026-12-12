@@ -9,6 +9,11 @@ services:
     # host:container. The container side is server.port in config/settings.json.
     ports:
       - "8443:8443"
+    # Waking a host broadcasts on the LAN, which a container on Docker's own
+    # network can't reach. Uncomment this to use the machine's network
+    # instead. The ports above then don't apply: the app listens on
+    # server.port of the machine itself.
+    # network_mode: host
     volumes:
       - paneshell-data:/data
     # Optional settings. Uncomment the block and the lines you need.

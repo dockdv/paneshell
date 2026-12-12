@@ -6,11 +6,14 @@ import {
   AUTH_METHODS,
   authMethod,
   cleanSecret,
+  savedValue,
+  storedSecret,
   type AuthMethod,
   type AuthSecret,
   type SecretPrompt,
 } from "../server/auth-methods.js";
 import { HttpError } from "../server/errors.js";
+import { SecretBox } from "../server/secret-box.js";
 
 describe("sign-in methods", () => {
   it("have unique types", () => {
@@ -43,6 +46,89 @@ describe("sign-in methods", () => {
         method.fields.filter((field) => field.required).map((field) => [field.name, "value"]),
       );
       expect(cleanSecret(method, required)).toEqual(required);
+    });
+
+    it("shows a saved value by its name, and nothing for other names", () => {
+      for (const { name } of method.fields) expect(savedValue({ method, secret: filled }, name)).toBe(filled[name]);
+      for (const { name } of method.fields) expect(savedValue({ method, secret: {} }, name)).toBeNull();
+      expect(savedValue({ method, secret: filled }, "no-such-field")).toBeNull();
+      expect(savedValue({ method, secret: filled }, "toString")).toBeNull();
+    });
+
+    it("ties each value it goes with to a required field of its own", () => {
+      for (const { goesWith, required } of method.fields.filter((field) => field.goesWith !== undefined)) {
+        expect(required).toBe(false);
+        expect(method.fields.find((field) => field.name === goesWith)?.required).toBe(true);
+      }
+    });
+
+    it("names an optional passphrase field of its own for each key", () => {
+      for (const { name, keyPair } of method.fields.filter((field) => field.keyPair !== undefined)) {
+        const passphrase = method.fields.find((field) => field.name === keyPair?.passphrase);
+        expect(passphrase?.required).toBe(false);
+        expect(passphrase?.goesWith).toBe(name);
+      }
+    });
+
+    describe("saving over a saved secret", () => {
+      const box = new SecretBox(crypto.randomBytes(32));
+      const saved = { authType: method.type, secret: storedSecret(box, method, filled, null) };
+      const unreadable = { authType: method.type, secret: "unreadable" };
+      const empty = Object.fromEntries(method.fields.map((field) => [field.name, ""]));
+      const save = (input: Record<string, string | null>): unknown =>
+        JSON.parse(box.open(storedSecret(box, method, input, saved)));
+
+      it("keeps the saved value of each empty input when only an optional one is new", () => {
+        expect(save(empty)).toEqual(filled);
+        for (const { name } of method.fields.filter((field) => !field.required)) {
+          expect(save({ ...empty, [name]: "new value" })).toEqual({ ...filled, [name]: "new value" });
+        }
+      });
+
+      it("drops only the saved values that go with a replaced one", () => {
+        for (const replaced of method.fields.filter((field) => field.required)) {
+          const stays = method.fields.filter((field) => field.goesWith !== replaced.name);
+          const expected = Object.fromEntries(stays.map((field) => [field.name, filled[field.name]]));
+          expect(save({ ...empty, [replaced.name]: "new value" })).toEqual({
+            ...expected,
+            [replaced.name]: "new value",
+          });
+        }
+      });
+
+      it("removes an optional saved value sent as null, and refuses to remove a required one", () => {
+        for (const field of method.fields) {
+          const input = { ...empty, [field.name]: null };
+          if (field.required) {
+            expect(() => storedSecret(box, method, input, saved)).toThrow(HttpError);
+          } else {
+            const rest = { ...filled };
+            delete rest[field.name];
+            expect(save(input)).toEqual(rest);
+          }
+        }
+      });
+
+      it("keeps the sealed secret unopened when nothing changes", () => {
+        const open = vi.spyOn(box, "open");
+        expect(storedSecret(box, method, empty, saved)).toBe(saved.secret);
+        expect(storedSecret(box, method, empty, unreadable)).toBe(unreadable.secret);
+        expect(open).not.toHaveBeenCalled();
+        open.mockRestore();
+      });
+
+      it("asks for every value again when a saved one it keeps can't be read", () => {
+        for (const { name } of method.fields.filter((field) => !field.required)) {
+          expect(() => storedSecret(box, method, { ...empty, [name]: "new value" }, unreadable)).toThrow(HttpError);
+        }
+      });
+
+      it("needs no saved value when every value is new", () => {
+        // A method without fields has nothing new to give: its save keeps the secret as it is.
+        if (method.fields.length === 0) return;
+        const renewed = Object.fromEntries(method.fields.map((field) => [field.name, "new value"]));
+        expect(JSON.parse(box.open(storedSecret(box, method, renewed, unreadable)))).toEqual(renewed);
+      });
     });
   });
 });

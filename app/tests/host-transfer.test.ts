@@ -8,7 +8,7 @@ import { HostTransfer, type ExportFile } from "../server/host-transfer.js";
 import { HostStore, type HostView } from "../server/hosts.js";
 import { SecretBox } from "../server/secret-box.js";
 import { UserService } from "../server/users.js";
-import { memoryDb, settings, validPassword } from "./helpers.js";
+import { allowingKey, keyMethod, memoryDb, refusedKey, settings, usableSecret, validPassword } from "./helpers.js";
 
 const SECRET_MARK = "-secret-value";
 const PASSPHRASE = "a passphrase";
@@ -40,6 +40,7 @@ describe("HostTransfer", () => {
   let credentials: CredentialStore;
   let hosts: HostStore;
   let transfer: HostTransfer;
+  let box: SecretBox;
   let alice: number;
   let bob: number;
 
@@ -48,16 +49,16 @@ describe("HostTransfer", () => {
     users = new UserService(db, settings.terminal);
     alice = (await users.create("alice", validPassword(), true)).id;
     bob = (await users.create("bob", validPassword(), false)).id;
-    const box = new SecretBox(crypto.randomBytes(32));
-    credentials = new CredentialStore(db, box);
+    box = new SecretBox(crypto.randomBytes(32));
+    credentials = new CredentialStore(db, box, settings);
     hosts = new HostStore(db, box, settings, credentials);
     transfer = new HostTransfer(db, hosts, credentials, settings);
   });
 
-  /** Alice's hosts: two groups, one host on a credential, one with a trusted host key. */
+  /** Alice's hosts: two groups, one with a MAC address, one on a credential, one with a trusted host key. */
   function aliceHosts(): void {
     const shared = credentials.create(alice, { name: "deploy", authType: method.type, secret: secretOf("deploy") });
-    hosts.create(alice, hostInput("web"));
+    hosts.create(alice, hostInput("web", { mac: "0a:1b:2c:3d:4e:5f" }));
     hosts.create(alice, hostInput("db", { group: "prod" }));
     hosts.create(alice, hostInput("cache", { group: "prod", credentialId: shared.id, secret: {} }));
     const keyed = hosts.create(alice, hostInput("build", { group: "ci" }));
@@ -143,6 +144,22 @@ describe("HostTransfer", () => {
     }
   });
 
+  it("imports a file from before hosts had MAC addresses, giving its hosts none", async () => {
+    aliceHosts();
+    const file = await transfer.export(alice, PASSPHRASE);
+    // Opens the file the way an import does, to take the MAC addresses out.
+    const { cost: N, blockSize: r, parallelization: p, salt } = file.scrypt;
+    const key = crypto.scryptSync(PASSPHRASE, Buffer.from(salt, "base64"), 32, { N, r, p, maxmem: 2 * 128 * N * r });
+    const sealer = new SecretBox(key);
+    const contents = JSON.parse(sealer.open(file.data)) as { hosts: Record<string, unknown>[] };
+    for (const host of contents.hosts) delete host.mac;
+    const old: ExportFile = { ...file, data: sealer.seal(JSON.stringify(contents)) };
+
+    const result = await transfer.import(bob, { passphrase: PASSPHRASE, file: JSON.stringify(old) });
+    expect(result.added).toBe(hosts.list(alice).length);
+    expect(hosts.list(bob).map((host) => host.mac)).toEqual(hosts.list(bob).map(() => null));
+  });
+
   it("adds nothing when one host in the file is refused, and names it", async () => {
     aliceHosts();
     const last = hosts.list(alice).at(-1) as HostView;
@@ -154,5 +171,23 @@ describe("HostTransfer", () => {
     );
     expect(count("hosts")).toEqual({ n: hosts.list(alice).length });
     expect(credentials.list(bob)).toEqual([]);
+  });
+
+  it("adds nothing when a key in the file may not sign in, and names its host", async () => {
+    const keyed = keyMethod();
+    const refused = refusedKey();
+    if (!keyed || refused === null) return;
+    const { method: withKey, keyName } = keyed;
+    // Saved before the key type was refused.
+    const lenient = new HostStore(db, box, allowingKey(refused), credentials);
+    hosts.create(alice, hostInput("web"));
+    const old = { ...(await usableSecret(withKey, "old")), [keyName]: refused };
+    lenient.create(alice, hostInput("old", { authType: withKey.type, secret: old }));
+    const file = await transfer.export(alice, PASSPHRASE);
+
+    await expect(transfer.import(bob, { passphrase: PASSPHRASE, file: JSON.stringify(file) })).rejects.toThrow(
+      /Host \d+ in the file/,
+    );
+    expect(hosts.list(bob)).toEqual([]);
   });
 });

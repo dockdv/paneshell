@@ -58,7 +58,8 @@ function editCredential(me: Me, credential: CredentialView | null, saved: () => 
   const name = h("input", { value: credential?.name, required: true, autocomplete: "off" });
   // A credential is a saved secret: methods that store none aren't offered.
   const storing = me.authMethods.filter((method) => method.fields.length > 0);
-  const sign = methodFields(storing, credential?.authType ?? null);
+  const savedUrl = credential && `/api/credentials/${credential.id}`;
+  const sign = methodFields(storing, me.keyTypes, credential?.authType ?? null, savedUrl);
   const extraButtons = credential
     ? [
         h(
@@ -70,15 +71,13 @@ function editCredential(me: Me, credential: CredentialView | null, saved: () => 
     : [];
 
   const dialog = showDialog({
+    fixedSize: true,
     title: credential ? `Edit ${credential.name}` : "Add a credential",
     content: h(
       "div",
       { class: "fields" },
       field("Name", name),
       sign.element,
-      credential && credential.hosts.length > 0
-        ? h("p", { class: "note" }, `Used by ${credential.hosts.join(", ")}.`)
-        : null,
     ),
     extraButtons,
     onSubmit: async () => {
@@ -95,6 +94,13 @@ async function remove(
   dialog: HTMLDialogElement,
   saved: () => Promise<void>,
 ): Promise<void> {
+  // The server refuses too, should a host have picked it since the form opened.
+  if (credential.hosts.length > 0) {
+    alert(
+      `${credential.name} is used by ${credential.hosts.join(", ")}. Choose another sign-in for those hosts first.`,
+    );
+    return;
+  }
   if (!confirm(`Delete ${credential.name}?`)) return;
   try {
     await api("DELETE", `/api/credentials/${credential.id}`);

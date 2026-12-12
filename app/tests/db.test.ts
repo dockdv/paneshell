@@ -96,6 +96,25 @@ describe("database upgrades", () => {
     expect(db.prepare("SELECT COUNT(*) AS n FROM server_settings").get()).toEqual({ n: 0 });
   });
 
+  it("leaves existing sign-ins needing the password to show secrets", () => {
+    const db = baseDb();
+    const userId = addUser(db, "alice");
+    db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ('t', ?, 0)").run(userId);
+
+    upgrade(db);
+
+    expect(db.prepare("SELECT confirmed_until FROM sessions").all()).toEqual([{ confirmed_until: null }]);
+  });
+
+  it("gives an old database's hosts no MAC address, keeping the hosts", () => {
+    const db = baseDb();
+    addHost(db, addUser(db, "alice"), "web");
+
+    upgrade(db);
+
+    expect(db.prepare("SELECT name, mac FROM hosts").all()).toEqual([{ name: "web", mac: null }]);
+  });
+
   it("does nothing the second time", () => {
     const db = openDatabase(":memory:");
     upgrade(db);

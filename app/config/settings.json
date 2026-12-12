@@ -2,8 +2,14 @@
   "app": {
     "title": "Paneshell"
   },
+  "ui": {
+    "sidebarWidth": 240,
+    "sidebarWidthMin": 180,
+    "sidebarWidthMax": 480
+  },
   "server": {
-    "port": 8443
+    "port": 8443,
+    "requestTimeoutSeconds": 300
   },
   "tls": {
     "selfSignedValidityDays": 3650
@@ -12,6 +18,9 @@
     "sessionLifetimeHours": 720,
     "sessionLifetimeHoursMin": 1,
     "sessionLifetimeHoursMax": 8760,
+    "secretConfirmMinutes": 10,
+    "secretConfirmMinutesMin": 1,
+    "secretConfirmMinutesMax": 60,
     "loginAttempts": {
       "max": 5,
       "windowMinutes": 15
@@ -21,12 +30,20 @@
     "defaultPort": 22,
     "readyTimeoutSeconds": 20,
     "keepaliveIntervalSeconds": 30,
-    "keepaliveCountMax": 3
+    "keepaliveCountMax": 3,
+    "algorithms": {
+      "kex": ["curve25519-sha256"],
+      "serverHostKey": ["ssh-ed25519"],
+      "cipher": ["aes256-gcm@openssh.com", "chacha20-poly1305@openssh.com"],
+      "hmac": ["hmac-sha2-512-etm@openssh.com"]
+    }
   },
   "terminal": {
     "scrollback": 10000,
     "scrollbackMin": 1000,
     "scrollbackMax": 100000,
+    "colsMax": 1000,
+    "rowsMax": 500,
     "fontSize": 14,
     "fontSizeMin": 8,
     "fontSizeMax": 32,
@@ -71,7 +88,8 @@
     "detachedHoursMax": 2160
   },
   "sftp": {
-    "maxUploadBytes": 2147483648
+    "maxUploadBytes": 2147483648,
+    "uploadIdleSeconds": 60
   },
   "transfer": {
     "maxImportBytes": 10485760,
@@ -79,6 +97,34 @@
       "cost": 32768,
       "blockSize": 8,
       "parallelization": 1
+    }
+  },
+  "keys": {
+    "cipher": "aes256-gcm@openssh.com",
+    "types": [
+      { "label": "Ed25519", "type": "ed25519" }
+    ],
+    "signInTypes": ["ssh-ed25519"],
+    "generateAttempts": 5
+  },
+  "wakeOnLan": {
+    "port": 9,
+    "broadcastAddress": "255.255.255.255",
+    "packets": 3,
+    "packetGapMs": 100,
+    "pingIntervalSeconds": 2,
+    "pingTimeoutSeconds": 1,
+    "commandTimeoutSeconds": 10,
+    "pingTimePattern": "time[=<] ?([0-9.]+) ?ms",
+    "localPing": ["ping", "-c", "1", "-W", "{timeoutSeconds}", "{address}"],
+    "macLookup": {
+      "timeoutSeconds": 10,
+      "pattern": "^(?<mac>[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}) (?<card>\\S.*?)\\s*$",
+      "commands": [
+        {"label": "Linux", "command": "ip -o addr show to {address} | awk '{sub(/@.*/, \"\", $2); print $2; exit}' | xargs -I CARD sh -c 'echo \"$(cat /sys/class/net/CARD/address) CARD\"'"},
+        {"label": "macOS", "command": "ifconfig | awk -v a={address} '/^[^ \\t]/ {d=$1; sub(/:$/, \"\", d)} $1==\"ether\" {m[d]=$2} $1==\"inet\" {if ($2==a) h=d} $1==\"inet6\" {x=$2; sub(/%.*/, \"\", x); if (x==a) h=d} END {if (h!=\"\" && m[h]!=\"\") print m[h], h}'"},
+        {"label": "Windows", "command": "powershell -NoProfile -NonInteractive -EncodedCommand {scriptUtf16Base64}", "script": "$a = Get-NetIPAddress -IPAddress '{address}' -ErrorAction SilentlyContinue | Select-Object -First 1; if ($a) { $n = Get-NetAdapter -InterfaceIndex $a.InterfaceIndex -ErrorAction SilentlyContinue; if ($n) { $n.MacAddress + ' ' + $n.Name } }"}
+      ]
     }
   }
 }

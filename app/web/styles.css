@@ -7,6 +7,8 @@
   --muted: #8b919c;
   --accent: #4f8cff;
   --danger: #e5534b;
+  --warn: #f0883e;
+  --ok: #2ea043;
   font-family: system-ui, sans-serif;
   font-size: 14px;
 }
@@ -81,6 +83,11 @@ button.link {
   color: var(--accent);
 }
 
+button.link:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
 input,
 select,
 textarea {
@@ -103,6 +110,22 @@ label {
   flex-direction: column;
   gap: 4px;
   color: var(--muted);
+}
+
+.secret-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.secret-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.secret-title button {
+  padding: 0 4px;
 }
 
 label.check {
@@ -157,7 +180,7 @@ a {
 }
 
 .sidebar {
-  width: 240px;
+  width: var(--sidebar-width);
   flex: none;
   overflow: hidden;
   display: flex;
@@ -196,6 +219,25 @@ a {
 
 .sidebar .sidebar-expand {
   padding: 12px 8px;
+}
+
+/* The drag bar lies over the sidebar's border, a little wider than it to be easy to catch. */
+.sidebar-edge {
+  flex: none;
+  width: 5px;
+  margin-left: -3px;
+  z-index: 1;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.sidebar-edge:hover,
+.sidebar-edge:active {
+  background: var(--accent);
+}
+
+.sidebar.collapsed + .sidebar-edge {
+  display: none;
 }
 
 .hosts {
@@ -421,6 +463,40 @@ a {
   cursor: row-resize;
 }
 
+/* The MAC button: orange while the host has no MAC address saved, green once it has. */
+.pane-bar .mac {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pane-bar .mac.missing {
+  color: var(--warn);
+}
+
+.pane-bar .mac.saved {
+  color: var(--ok);
+}
+
+.mac-found {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 16px;
+  margin: 0;
+}
+
+.mac-found dt {
+  color: var(--muted);
+}
+
+.mac-found dd {
+  margin: 0;
+  font-family: ui-monospace, monospace;
+}
+
+.mac-error {
+  color: var(--danger);
+}
+
 .pane {
   flex: 1 1 0;
   min-width: 0;
@@ -614,6 +690,26 @@ dialog {
   border-radius: 8px;
 }
 
+/*
+ * A dialog with many fields has a fixed size. Its title and action row
+ * stay put, and the content between them scrolls when it doesn't fit.
+ * The padding keeps focus outlines inside the scrolling area.
+ */
+dialog.fixed {
+  height: min(560px, 85vh);
+}
+
+dialog.fixed form {
+  height: 100%;
+}
+
+.dialog-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px;
+}
+
 dialog::backdrop {
   background: rgb(0 0 0 / 0.5);
 }
@@ -698,6 +794,55 @@ dialog h3 {
 .credential-list .count,
 .credential-list .empty {
   color: var(--muted);
+}
+
+/* The window that wakes a host and pings it. */
+dialog.wake p {
+  margin: 0;
+}
+
+.wake-status {
+  padding: 8px;
+  font-weight: 600;
+  text-align: center;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+.wake-status.alive {
+  color: #fff;
+  background: var(--ok);
+  border-color: var(--ok);
+}
+
+.wake-status.off {
+  color: #fff;
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
+/* The newest ping first. */
+.ping-log {
+  height: 160px;
+  margin: 0;
+  padding: 4px 8px;
+  overflow: auto;
+  list-style: none;
+  font-family: monospace;
+  font-size: 12px;
+  white-space: pre;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+.ping-log .alive {
+  color: var(--ok);
+}
+
+.ping-log .off {
+  color: var(--danger);
 }
 
 /* Settings window */
